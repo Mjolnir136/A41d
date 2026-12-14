@@ -47,19 +47,23 @@ cp -a /work/rootfs/overlay/. "$R"/
 ( cd /work/rootfs/overlay && find . -type f ! -perm /111 -print0 ) \
     | ( cd "$R" && xargs -0 -r chmod 0644 )
 
-# /lib/firmware должен существовать даже в публичной сборке без firmware:
-# пользователь кладёт туда файлы из своей стоковой прошивки (docs/06-wifi.md).
+# /lib/firmware должен существовать всегда: в публичный образ кладутся
+# бинарные firmware из out/stock-firmware (Wi-Fi/BT CONSYS, touch, NFC и др.).
 install -d -m 755 "$R/lib/firmware"
 
-# Firmware CONSYS (WIFI_RAM_CODE, ROM-патчи, WMT_SOC.cfg) из стоковой прошивки.
+# Firmware из стоковой прошивки (WIFI_RAM_CODE, ROM/MCU-патчи, WMT_SOC.cfg, ...).
 # Готовится scripts/extract-stock-firmware.sh (см. docs/06-wifi.md).
-# WITH_FIRMWARE=0 — публичная сборка без проприетарных файлов Samsung/MTK
-# (Wi-Fi тогда включается после добавления firmware из своей стоковой прошивки).
+# Публичный образ собирается с firmware; WITH_FIRMWARE=0 — минимальный вариант
+# без firmware (Wi-Fi тогда не заведётся без ручного копирования).
 if [ "${WITH_FIRMWARE:-1}" = "0" ]; then
-    echo "  firmware CONSYS отключён (WITH_FIRMWARE=0) — без проприетарных файлов"
+    echo "  firmware CONSYS отключён (WITH_FIRMWARE=0) — без firmware"
 elif [ -d /work/out/stock-firmware ] && [ -n "$(ls -A /work/out/stock-firmware 2>/dev/null)" ]; then
     mkdir -p "$R/lib/firmware"
     cp -a /work/out/stock-firmware/. "$R/lib/firmware"/
+    # uid/gid сборщика и права из out/stock-firmware в образ не попадают
+    chown -R 0:0 "$R/lib/firmware"
+    find "$R/lib/firmware" -type d -exec chmod 0755 {} +
+    find "$R/lib/firmware" -type f -exec chmod 0644 {} +
     echo "  firmware CONSYS: $(ls "$R/lib/firmware" | wc -l) файлов"
 else
     echo "  firmware CONSYS нет (scripts/extract-stock-firmware.sh) — Wi-Fi не заведётся"
@@ -160,15 +164,26 @@ if [ "${WITH_FIRMWARE:-1}" = "0" ]; then
     else
         echo "  НЕ ОЧИЩЕН: в /lib/firmware есть файлы"; rc=1
     fi
-fi
-if [ -z "$(find /etc /usr/local -xdev -uid +0 -print -quit 2>/dev/null)" ]; then
-    echo "  ok: /etc и /usr/local принадлежат root"
 else
-    echo "  НЕ ОЧИЩЕНЫ владельцы в /etc или /usr/local:"
-    find /etc /usr/local -xdev -uid +0 2>/dev/null | head
+    for f in WMT_SOC.cfg WIFI_RAM_CODE_soc1_0_1a_1.bin \
+             soc1_0_ram_mcu_1a_1_hdr.bin soc1_0_patch_mcu_1a_1_hdr.bin \
+             soc1_0_ram_bt_1a_1_hdr.bin soc1_0_ram_wifi_1a_1_hdr.bin ; do
+        if [ -f "/lib/firmware/$f" ] ; then
+            echo "  ok: /lib/firmware/$f"
+        else
+            echo "  НЕТ firmware: /lib/firmware/$f"; rc=1
+        fi
+    done
+    echo "  firmware: $(ls /lib/firmware 2>/dev/null | wc -l) файлов в /lib/firmware"
+fi
+if [ -z "$(find /etc /usr/local /lib/firmware -xdev -uid +0 -print -quit 2>/dev/null)" ]; then
+    echo "  ok: /etc, /usr/local и /lib/firmware принадлежат root"
+else
+    echo "  НЕ ОЧИЩЕНЫ владельцы в /etc, /usr/local или /lib/firmware:"
+    find /etc /usr/local /lib/firmware -xdev -uid +0 2>/dev/null | head
     rc=1
 fi
-for d in /etc /usr /usr/local; do
+for d in /etc /usr /usr/local /lib/firmware; do
     m=$(stat -c %a "$d" 2>/dev/null || true)
     if [ "$m" = "755" ]; then
         echo "  ok: $d $m"

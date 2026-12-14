@@ -5,20 +5,18 @@
 #   SHA256SUMS-<VERSION>.txt
 #
 # Требует готовые out/boot.img, out/rootfs.img, out/logs/pit.txt, lz4, debugfs.
-# По умолчанию отказывается упаковывать rootfs с SSH host-ключами, machine-id,
-# Wi-Fi-профилем или проприетарными firmware CONSYS (для публичного релиза).
-# Для личной сборки с firmware: ./scripts/make-release.sh --allow-firmware
+# Публичный образ включает firmware из out/stock-firmware (Wi-Fi/BT/touch/NFC),
+# но не исходники и не результаты декомпиляции. Скрипт по-прежнему отказывается
+# упаковывать rootfs с SSH host-ключами, machine-id или Wi-Fi-профилем.
 #
 # Переменные: VERSION (по умолчанию YYYYMMDD), DIST (dist).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ALLOW_FIRMWARE=0
 for a in "$@"; do
     case "$a" in
-        --allow-firmware) ALLOW_FIRMWARE=1 ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
-        *) echo "ERROR: неизвестный аргумент: $a (есть --allow-firmware, --help)" >&2; exit 2 ;;
+        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+        *) echo "ERROR: неизвестный аргумент: $a (есть --help)" >&2; exit 2 ;;
     esac
 done
 
@@ -54,19 +52,12 @@ if [ -n "$MID" ]; then
     echo "ERROR: в rootfs.img не пуст /etc/machine-id ($MID) — пересобрать ./rootfs/build.sh" >&2
     exit 1
 fi
-FW=$(debugfs -R 'ls /lib/firmware' out/rootfs.img 2>/dev/null \
-    | awk '$NF != "." && $NF != ".." && NF >= 9 {n++} END {print n+0}')
+FW=$(debugfs -R 'ls -p /lib/firmware' out/rootfs.img 2>/dev/null \
+    | awk -F/ '$6 != "." && $6 != ".." && $6 != "" {n++} END {print n+0}')
 if [ "$FW" -gt 0 ]; then
-    if [ "$ALLOW_FIRMWARE" -eq 1 ]; then
-        echo "ВНИМАНИЕ: в rootfs.img $FW файлов firmware (проприетарные Samsung/MTK) — НЕ распространять публично."
-    else
-        echo "ERROR: в rootfs.img есть проприетарные firmware ($FW файлов)." >&2
-        echo "       Публичная сборка: WITH_FIRMWARE=0 ./rootfs/build.sh" >&2
-        echo "       Личная сборка с firmware: ./scripts/make-release.sh --allow-firmware" >&2
-        exit 1
-    fi
+    echo "  firmware: $FW файлов в /lib/firmware (входит в публичный образ)"
 else
-    echo "  firmware CONSYS: нет (публичная сборка)"
+    echo "  ВНИМАНИЕ: firmware в rootfs.img нет — Wi-Fi не заведётся (собрать: WITH_FIRMWARE=1 ./rootfs/build.sh)" >&2
 fi
 
 TMP=$(mktemp -d)
@@ -121,18 +112,26 @@ cat > "$B/INSTALL.md" <<EOF
 
 ## Wi-Fi
 
-Проприетарные firmware CONSYS из стоковой прошивки Samsung в публичный образ
-не входят. Если у вас есть своя \`AP_*.tar.md5\` и Linux-хост:
+Firmware CONSYS (Wi-Fi/BT) уже вшиты в публичный образ (\`/lib/firmware\`),
+поэтому bring-up идёт из коробки. В образ входят только бинарные firmware и
+скрипты; исходников и результатов декомпиляции там нет. Профиль конкретной
+сети (SSID/PSK) не вшивается — настройте его на телефоне:
 
 \`\`\`sh
-mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
-./scripts/extract-stock-firmware.sh        # нужны lz4, debugfs, python3
-scp out/stock-firmware/* root@172.16.42.2:/lib/firmware/
-ssh root@172.16.42.2 'systemctl restart a41-wifi'
 ssh root@172.16.42.2 'a41-wifi-setup.sh "<SSID>" "<пароль>"'
+# или по Ethernet: ssh root@<LAN-IP> ...
 \`\`\`
 
-Без firmware система работает, Wi-Fi просто пропускается при загрузке.
+Проверка:
+
+\`\`\`sh
+systemctl is-active a41-wmt-launcher a41-wifi
+iw dev wlan0 link
+ip -br addr show wlan0
+\`\`\`
+
+Если Wi-Fi не поднялся, посмотрите \`journalctl -u a41-wmt-launcher -u a41-wifi\`
+и \`dmesg | grep -E 'Calibration|Backup|WMT'\`; подробности — \`docs/06-wifi.md\`.
 
 ## Odin (Windows)
 

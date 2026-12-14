@@ -149,13 +149,14 @@ soc1_0_ram_mcu_1a_1_hdr.bin     soc1_0_ram_bt_1a_1_hdr.bin
 soc1_0_ram_wifi_1a_1_hdr.bin    WMT_SOC.cfg  wifi.cfg  WIFI  BT_FW.cfg …
 ```
 
-Firmware-файлы CONSYS **не входят в репозиторий** (это проприетарные бинарники
-из вашей стоковой прошивки). `rootfs/build.sh` кладёт их в образ, если перед
-сборкой выполнить `./scripts/extract-stock-firmware.sh` (результат —
-`out/stock-firmware/`); иначе их можно скопировать на телефон в `/lib/firmware`
-уже после прошивки.
+Firmware-файлы CONSYS **не входят в git-репозиторий** (это бинарники из вашей
+стоковой прошивки), но **входят в публичный `rootfs.img`**: `rootfs/build.sh`
+копирует весь `out/stock-firmware/` в `/lib/firmware` (перед сборкой нужно
+выполнить `./scripts/extract-stock-firmware.sh`; `WITH_FIRMWARE=0` отключает
+этот шаг). В образ попадают только бинарные firmware, без исходников и
+результатов декомпиляции.
 
-На телефон:
+Если нужно докопировать firmware на уже прошитый телефон:
 
 ```sh
 scp out/stock-firmware/* root@172.16.42.2:/lib/firmware/
@@ -319,10 +320,10 @@ $addr = unpack('V', substr($hdr, 24, 4)) & 0xFFFFFF00;   # 0x0001c000
 
 ### Прошивка «из коробки» (образ без настроек сети)
 
-Всё, кроме профиля конкретной сети и проприетарных firmware-файлов CONSYS,
-вшито в `rootfs` и попадает в `out/rootfs.img` при `./rootfs/build.sh`
-(firmware подхватываются из `out/stock-firmware/`, если они туда извлечены
-заранее; в репозиторий они не входят):
+Всё, кроме профиля конкретной сети, вшито в `rootfs` и попадает в
+`out/rootfs.img` при `./rootfs/build.sh`: firmware CONSYS копируются из
+`out/stock-firmware/` (в git-репозиторий они не входят, но в публичный образ
+входят — см. выше). Также в образе:
 
 - `etc/systemd/network/25-wlan0.network` — `DHCP=yes` для `wlan0`;
 - `usr/local/sbin/a41-wifi-up.sh` + `etc/systemd/system/a41-wifi.service`
@@ -359,7 +360,7 @@ dmesg | grep -E 'Calibration end|Backup success|do calibration failed'
 завершается; `wlan0` при этом уже есть, `Calibration end`/`Backup success` в dmesg
 на месте — это и есть проверка «bring-up из коробки».
 
-Без firmware CONSYS (публичная сборка) `a41-wmt-launcher.service` штатно
+Если образ собран без firmware CONSYS (`WITH_FIRMWARE=0`), `a41-wmt-launcher.service` штатно
 пропускается (`ConditionPathExists=` для `WMT_SOC.cfg`, `WIFI_RAM_CODE_*` и
 патчей), а `a41-wmt-launcher.pl` дополнительно проверяет эти файлы сам и
 выходит с кодом 0. После копирования firmware в `/lib/firmware` нужна

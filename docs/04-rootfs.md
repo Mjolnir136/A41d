@@ -247,10 +247,11 @@ debugfs -R 'ls -l /lib/modules' out/rootfs.img             # пусто: мод�
 ## Ограничения текущего этапа
 
 - Wi-Fi firmware (CONSYS-бинарники `WIFI_RAM_CODE_*`, ROM/MCU-патчи,
-  `WMT_SOC.cfg`) не входят в репозиторий: их нужно извлечь из собственной
+  `WMT_SOC.cfg`) не входят в git-репозиторий: их нужно извлечь из собственной
   стоковой прошивки (`scripts/extract-stock-firmware.sh` → `out/stock-firmware/`)
-  до `rootfs/build.sh` либо скопировать на телефон в `/lib/firmware`. Без них
-  `wlan0` не появится.
+  до `rootfs/build.sh`. Публичный образ собирается с ними (`/lib/firmware`),
+  Wi-Fi bring-up идёт из коробки. При `WITH_FIRMWARE=0` образ собирается без
+  firmware, тогда `wlan0` не появится.
 - Профиль Wi-Fi-сети (SSID/PSK) в образ не входит и настраивается после
   прошивки: `a41-wifi-setup.sh "<SSID>" "<пароль>"` (см. `docs/06-wifi.md`).
 - `/etc/resolv.conf` статический (`1.1.1.1`, `8.8.8.8`), DHCP-DNS не применяется.

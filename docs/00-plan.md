@@ -60,7 +60,8 @@ Download Mode: выключить → Vol Up + Vol Down → кабель → Vol
 
 - Wi-Fi: MTK connsys — драйверы `wmt_drv`/`wlan_drv_gen4m` вкомпилированы,
   userspace-лаунчер реализован на Perl (`rootfs/overlay/usr/local/bin/a41-wmt-launcher.pl`),
-  firmware берутся из стоковой прошивки; см. `docs/06-wifi.md`
+  бинарные firmware берутся из стоковой прошивки и входят в публичный `rootfs.img`;
+  см. `docs/06-wifi.md`
 - USB-хост/Ethernet: Type-C auto role-switch, RTL8153/`r8152`, DHCP `20-lan.network`;
   см. `docs/08-usb-host-net.md`
 - Docker: ✅ `docker.io` 20.10.24 (arm64), `containerd` 1.6.20, `runc` 1.1.5.

@@ -58,7 +58,9 @@ Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgr
   навсегда). Разделы EFS/sec_efs (`mmcblk0p3/p4`) трогать нельзя.
 - В репозитории **нет** стоковой прошивки и готовых образов (`*.img`): они
   исключены `.gitignore`. Стоковую прошивку нужно иметь локально (для DTB и
-  firmware Wi-Fi); firmware CONSYS не распространяется вместе с проектом.
+  извлечения firmware Wi-Fi); в публичный `rootfs.img` входят все бинарные
+  firmware из `out/stock-firmware` (Wi-Fi/BT/touch/NFC), но не исходники и не
+  результаты декомпиляции.
 - Wi-Fi-профиль (SSID/PSK) в образ не входит: настраивается после прошивки
   командой `a41-wifi-setup.sh "<SSID>" "<пароль>"`. `/etc/resolv.conf`
   статический (`1.1.1.1`, `8.8.8.8`), DHCP-DNS не применяется.
@@ -103,7 +105,7 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 ./scripts/kernel-config.sh
 ./scripts/kernel-build.sh
 
-# 5. Firmware Wi-Fi из своей стоковой прошивки (нужно для Wi-Fi)
+# 5. Firmware Wi-Fi из своей стоковой прошивки (входит в публичный образ)
 ./scripts/extract-stock-firmware.sh
 
 # 6. initramfs, rootfs и boot.img
@@ -117,7 +119,7 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 
 # 8. Готовый релиз для других пользователей -> dist/
 #    (Odin AP .tar.md5 + Linux/Heimdall архив с образами и инструкцией).
-#    Публичная сборка без проприетарных firmware: WITH_FIRMWARE=0 ./rootfs/build.sh
+#    Публичный образ по умолчанию включает firmware; WITH_FIRMWARE=0 — без firmware.
 ./scripts/make-release.sh
 ```
 
@@ -214,7 +216,9 @@ device-cgroup).
   permanently). Never touch the EFS/sec_efs partitions (`mmcblk0p3/p4`).
 - The repository contains **no** stock firmware and no built images (`*.img`);
   they are excluded by `.gitignore`. Keep your own stock firmware locally (needed
-  for the DTB and Wi-Fi firmware); CONSYS firmware is not redistributed here.
+  for the DTB and to extract Wi-Fi firmware); the public `rootfs.img` includes all
+  binary firmware from `out/stock-firmware` (Wi-Fi/BT/touch/NFC), but no source
+  or decompiled code.
 - The Wi-Fi profile (SSID/PSK) is not baked into the image: configure it after
   flashing with `a41-wifi-setup.sh "<SSID>" "<password>"`. `/etc/resolv.conf` is
   static (`1.1.1.1`, `8.8.8.8`); DHCP DNS is not applied.
@@ -259,7 +263,7 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 ./scripts/kernel-config.sh
 ./scripts/kernel-build.sh
 
-# 5. Wi-Fi firmware from your own stock firmware (needed for Wi-Fi)
+# 5. Wi-Fi firmware from your own stock firmware (included in the public image)
 ./scripts/extract-stock-firmware.sh
 
 # 6. initramfs, rootfs and boot.img
@@ -273,7 +277,7 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 
 # 8. Public release for other users -> dist/
 #    (Odin AP .tar.md5 + Linux/Heimdall bundle with images and instructions).
-#    Public build without proprietary firmware: WITH_FIRMWARE=0 ./rootfs/build.sh
+#    Public image includes firmware by default; WITH_FIRMWARE=0 builds without it.
 ./scripts/make-release.sh
 ```
 

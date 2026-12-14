@@ -20,39 +20,44 @@
 Публичная сборка rootfs делается командой:
 
 ```bash
-WITH_FIRMWARE=0 ./rootfs/build.sh
+./scripts/extract-stock-firmware.sh   # один раз: бинарные firmware из своей стоковой прошивки
+./rootfs/build.sh                     # WITH_FIRMWARE=1 по умолчанию
 ./scripts/pack-bootimg.sh
 ./scripts/make-release.sh
 ```
 
-`rootfs/build.sh` теперь:
+`rootfs/build.sh`:
 
 - **не вшивает** SSH host-ключи (`/etc/ssh/ssh_host_*`), `machine-id`,
   Wi-Fi-профиль `wpa_supplicant-wlan0.conf` и `random-seed` — всё это
   генерируется на устройстве при первом старте (`a41-firstboot.sh`,
   `systemd-machine-id-setup`);
-- при `WITH_FIRMWARE=0` **не копирует** проприетарные firmware CONSYS
-  Samsung/MTK из `out/stock-firmware`; без них `a41-wifi-up.sh` честно
+- по умолчанию копирует **все бинарные firmware** из `out/stock-firmware`
+  (Wi-Fi/BT CONSYS, touch, NFC и др.) в `/lib/firmware` — публичный образ
+  содержит Wi-Fi firmware, но не исходники и не результаты декомпиляции;
+  `WITH_FIRMWARE=0` отключает копирование (тогда `a41-wifi-up.sh` честно
   пропускает Wi-Fi и пишет подсказку в journal, не зависая на 60 с в
-  `request_firmware`, а `a41-wmt-launcher.service` вообще не стартует
-  (`ConditionPathExists=` + preflight в скрипте) — иначе `wmt_detect` без
-  `WMT_SOC.cfg` даёт Oops в ядре и зависший shutdown (`docs/07-power.md`);
-- всегда создаёт пустой `/lib/firmware` (куда пользователь кладёт firmware из
-  своей стоковой прошивки) и маскирует пакетный `wpa_supplicant.service`
+  `request_firmware`, а `a41-wmt-launcher.service` вообще не стартует —
+  `ConditionPathExists=` + preflight в скрипте; иначе `wmt_detect` без
+  `WMT_SOC.cfg` даёт Oops в ядре и зависший shutdown, `docs/07-power.md`);
+- всегда создаёт `/lib/firmware` и маскирует пакетный `wpa_supplicant.service`
   (он требует `dbus`, которого в минимальном образе нет; Wi-Fi поднимает
   `a41-wifi.service` напрямую);
-- нормализует владельца и права файлов оверлея (`root:root`, каталоги и
-  исполняемые файлы `755`, остальные `644`) — uid сборщика в образ не попадает;
-- проверяет в конце сборки, что перечисленных приватных данных в образе нет.
+- нормализует владельца и права файлов оверлея и firmware (`root:root`,
+  каталоги и исполняемые файлы `755`, остальные `644`) — uid сборщика в образ
+  не попадает;
+- проверяет в конце сборки наличие обязательных firmware Wi-Fi/BT и отсутствие
+  перечисленных приватных данных.
 
 `scripts/make-release.sh` дополнительно проверяет `rootfs.img` через `debugfs`:
-при наличии host-ключей, `machine-id`, Wi-Fi-профиля или firmware отказывается
-упаковывать файл (для личной сборки с firmware есть флаг `--allow-firmware`,
-но такой файл **нельзя распространять** — см. `docs/06-wifi.md`).
+при наличии host-ключей, `machine-id` или Wi-Fi-профиля отказывается
+упаковывать файл; наличие firmware в `/lib/firmware` ожидаемо и логируется
+(при отсутствии — предупреждение, что Wi-Fi не заведётся).
 
-Wi-Fi на публичном образе включается после того, как пользователь положит
-firmware из **своей** стоковой прошивки в `/lib/firmware` (инструкция в
-`INSTALL.md` внутри Linux-комплекта и в `docs/06-wifi.md`).
+Wi-Fi на публичном образе работает из коробки (firmware уже в `/lib/firmware`);
+после прошивки остаётся только настроить профиль сети:
+`a41-wifi-setup.sh "<SSID>" "<пароль>"` (инструкция в `INSTALL.md` внутри
+Linux-комплекта и в `docs/06-wifi.md`).
 
 `configs/bootimg-a41.env` содержит `systemd.unified_cgroup_hierarchy=0` —
 cmdline `boot.img` включает cgroup v1 (hybrid), без него Docker на ядре 4.14
@@ -84,8 +89,9 @@ Odin-файл (`AP_*.tar.md5`) кладётся в слот **AP** в Odin3; о�
 
 ## Важно
 
-- Не раздавайте `out/stock-firmware`, стоковые `AP_*.tar.md5`, готовые
-  `out/*.img` и сборки с `--allow-firmware`: там проприетарные файлы Samsung/MTK,
-  которые проект не распространяет.
-- В `dist/` и `out/` ничего не коммитится (`.gitignore`); релизные файлы
-  прикладывайте к GitHub Release вручную.
+- В git не коммитятся стоковая прошивка, `out/stock-firmware`, готовые
+  `out/*.img` и `dist/` (`.gitignore`); релизные файлы прикладывайте к GitHub
+  Release вручную. В публичный образ входят только бинарные firmware,
+  Debian-пакеты и наши скрипты — исходников и результатов декомпиляции там нет.
+- Не раздавайте стоковые `AP_*.tar.md5`: это полная прошивка Samsung, она не
+  является частью релиза.
