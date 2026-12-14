@@ -11,6 +11,7 @@ initramfs/*.tar.bz2
 
 # Стоковые прошивки и готовые образы (не публикуются)
 stock/
+dist/
 *.img
 *.img.gz
 *.tar

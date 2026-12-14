@@ -37,7 +37,11 @@ cp -a /work/rootfs/overlay/. "$R"/
 
 # Firmware CONSYS (WIFI_RAM_CODE, ROM-патчи, WMT_SOC.cfg) из стоковой прошивки.
 # Готовится scripts/extract-stock-firmware.sh (см. docs/06-wifi.md).
-if [ -d /work/out/stock-firmware ] && [ -n "$(ls -A /work/out/stock-firmware 2>/dev/null)" ]; then
+# WITH_FIRMWARE=0 — публичная сборка без проприетарных файлов Samsung/MTK
+# (Wi-Fi тогда включается после добавления firmware из своей стоковой прошивки).
+if [ "${WITH_FIRMWARE:-1}" = "0" ]; then
+    echo "  firmware CONSYS отключён (WITH_FIRMWARE=0) — без проприетарных файлов"
+elif [ -d /work/out/stock-firmware ] && [ -n "$(ls -A /work/out/stock-firmware 2>/dev/null)" ]; then
     mkdir -p "$R/lib/firmware"
     cp -a /work/out/stock-firmware/. "$R/lib/firmware"/
     echo "  firmware CONSYS: $(ls "$R/lib/firmware" | wc -l) файлов"
@@ -81,6 +85,16 @@ systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@
 systemctl set-default multi-user.target
 # каталог под профиль Wi-Fi (сам профиль в образ не входит — настраивается на устройстве)
 install -d -m 755 /etc/wpa_supplicant
+
+# Не вшиваем в образ секреты и идентификаторы сборки: SSH host-ключи и
+# machine-id должны генерироваться на устройстве при первом старте
+# (a41-firstboot.sh делает ssh-keygen -A; systemd — machine-id-setup).
+rm -f /etc/ssh/ssh_host_*
+rm -f /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
+: > /etc/machine-id
+chmod 444 /etc/machine-id
+
 apt-get clean
 rm -rf /var/cache/apt/archives/*.deb /tmp/*
 
@@ -99,6 +113,17 @@ done
 echo "  default target: $(readlink -f /etc/systemd/system/default.target)"
 [ -e /etc/resolv.conf ] && echo "  ok: /etc/resolv.conf"
 [ -e /etc/systemd/network/20-lan.network ] && echo "  ok: /etc/systemd/network/20-lan.network"
+if ls /etc/ssh/ssh_host_* >/dev/null 2>&1; then
+    echo "  НЕ ОЧИЩЕНЫ: /etc/ssh/ssh_host_*"; rc=1
+else
+    echo "  ok: SSH host-ключей в образе нет"
+fi
+if [ -s /etc/machine-id ]; then
+    echo "  НЕ ОЧИЩЕН: /etc/machine-id не пуст"; rc=1
+else
+    echo "  ok: /etc/machine-id пуст"
+fi
+[ ! -e /etc/wpa_supplicant/wpa_supplicant-wlan0.conf ] && echo "  ok: Wi-Fi профиля нет" || { echo "  НЕ ОЧИЩЕН: Wi-Fi профиль"; rc=1; }
 exit $rc
 EOS
 
@@ -106,6 +131,7 @@ docker run --rm \
     -v "$PWD":/work \
     -w /work/rootfs \
     -e MIRROR="$MIRROR" \
+    -e WITH_FIRMWARE="${WITH_FIRMWARE:-1}" \
     a41-builder bash /work/rootfs/_stage1.sh
 
 

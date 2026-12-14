@@ -109,10 +109,16 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 # 7. Прошивка (Download Mode, загрузчик разблокирован)
 heimdall print-pit --no-reboot > out/logs/pit.txt
 ./scripts/flash-a41.sh
+
+# 8. Готовый релиз для других пользователей -> dist/
+#    (Odin AP .tar.md5 + Linux/Heimdall архив с образами и инструкцией).
+#    Публичная сборка без проприетарных firmware: WITH_FIRMWARE=0 ./rootfs/build.sh
+./scripts/make-release.sh
 ```
 
 Подробности, диагностика и ручной откат — `docs/05-flash.md`. Не трогайте
-`mmcblk0p3/p4` (EFS/sec_efs).
+`mmcblk0p3/p4` (EFS/sec_efs). Упаковка релиза и санитизация образа —
+`docs/09-release.md`.
 
 ### Вход и подключение по USB
 
@@ -141,7 +147,7 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
-`docs/08-usb-host-net.md` (на русском).
+`docs/08-usb-host-net.md`, `docs/09-release.md` (на русском).
 
 ## English
 
@@ -251,10 +257,16 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 # 7. Flash (Download Mode, unlocked bootloader)
 heimdall print-pit --no-reboot > out/logs/pit.txt
 ./scripts/flash-a41.sh
+
+# 8. Public release for other users -> dist/
+#    (Odin AP .tar.md5 + Linux/Heimdall bundle with images and instructions).
+#    Public build without proprietary firmware: WITH_FIRMWARE=0 ./rootfs/build.sh
+./scripts/make-release.sh
 ```
 
 See `docs/05-flash.md` for details, diagnostics, and rollback. Never touch
-`mmcblk0p3/p4` (EFS/sec_efs).
+`mmcblk0p3/p4` (EFS/sec_efs). Release packaging and image sanitization are
+described in `docs/09-release.md` (Russian).
 
 ### Login and USB connection
 
@@ -284,4 +296,4 @@ See `docs/05-flash.md` for details, diagnostics, and rollback. Never touch
 
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
-`docs/08-usb-host-net.md` (in Russian).
+`docs/08-usb-host-net.md`, `docs/09-release.md` (in Russian).
