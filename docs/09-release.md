@@ -34,7 +34,9 @@ WITH_FIRMWARE=0 ./rootfs/build.sh
 - при `WITH_FIRMWARE=0` **не копирует** проприетарные firmware CONSYS
   Samsung/MTK из `out/stock-firmware`; без них `a41-wifi-up.sh` честно
   пропускает Wi-Fi и пишет подсказку в journal, не зависая на 60 с в
-  `request_firmware`;
+  `request_firmware`, а `a41-wmt-launcher.service` вообще не стартует
+  (`ConditionPathExists=` + preflight в скрипте) — иначе `wmt_detect` без
+  `WMT_SOC.cfg` даёт Oops в ядре и зависший shutdown (`docs/07-power.md`);
 - всегда создаёт пустой `/lib/firmware` (куда пользователь кладёт firmware из
   своей стоковой прошивки) и маскирует пакетный `wpa_supplicant.service`
   (он требует `dbus`, которого в минимальном образе нет; Wi-Fi поднимает

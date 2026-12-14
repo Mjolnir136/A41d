@@ -153,6 +153,27 @@ my $init_only = grep { $_ eq '--init-only' } @ARGV;
 my $daemon    = grep { $_ eq '--daemon' } @ARGV;
 my $no_patch  = grep { $_ eq '--no-patch' } @ARGV;    # не отдавать MCU-патч (диагностика)
 
+# Без firmware CONSYS wmt_detect_init() уводит ядро в request_firmware() для
+# WMT_SOC.cfg; при ошибке WMT_init() вызывает wmt_lib_deinit() для ещё не
+# инициализированного стека (в старом ядре это warning + Oops в
+# unregister_syscore_ops и зависший shutdown). В публичном образе firmware нет —
+# честно выходим, как a41-wifi-up.sh (docs/06-wifi.md, docs/07-power.md).
+my @FW_NEEDED = qw(
+    WMT_SOC.cfg
+    WIFI_RAM_CODE_soc1_0_1a_1.bin
+    soc1_0_ram_mcu_1a_1_hdr.bin
+    soc1_0_patch_mcu_1a_1_hdr.bin
+    soc1_0_ram_bt_1a_1_hdr.bin
+    soc1_0_ram_wifi_1a_1_hdr.bin
+);
+my @fw_missing = grep { !-f "/lib/firmware/$_" } @FW_NEEDED;
+if (@fw_missing) {
+    print "a41-wmt-launcher: нет firmware CONSYS в /lib/firmware (",
+          join(', ', @fw_missing),
+          ") — WMT не запускаю (docs/06-wifi.md)\n";
+    exit 0;
+}
+
 my $chip = wmt_detect_init() || 0x6768;
 
 open(my $w, '+<', '/dev/stpwmt') or die "open /dev/stpwmt: $!\n";

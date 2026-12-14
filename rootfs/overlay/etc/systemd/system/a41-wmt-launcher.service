@@ -4,12 +4,28 @@ After=local-fs.target
 # Ядро (wmt_drv) при power-on Wi-Fi спрашивает через /dev/stpwmt имена ROM-патчей
 # ("srh_rom_patch") и MCU-патча ("srh_patch"). Без этого демона
 # mtk_wcn_soc_rom_patch_dwn() падает по таймауту и Wi-Fi не включается.
+#
+# Без firmware CONSYS wmt_detect в ядре уходит в request_firmware(WMT_SOC.cfg)
+# (60 с и больше), а error-path старого ядра даёт Oops в unregister_syscore_ops
+# и зависший shutdown. В публичном образе firmware нет — юнит штатно
+# пропускается; после добавления firmware из стоковой прошивки заработает
+# после перезагрузки (docs/06-wifi.md, docs/07-power.md).
+ConditionPathExists=/lib/firmware/WMT_SOC.cfg
+ConditionPathExists=/lib/firmware/WIFI_RAM_CODE_soc1_0_1a_1.bin
+ConditionPathExists=/lib/firmware/soc1_0_ram_mcu_1a_1_hdr.bin
+ConditionPathExists=/lib/firmware/soc1_0_patch_mcu_1a_1_hdr.bin
+ConditionPathExists=/lib/firmware/soc1_0_ram_bt_1a_1_hdr.bin
+ConditionPathExists=/lib/firmware/soc1_0_ram_wifi_1a_1_hdr.bin
 DefaultDependencies=no
+# ...но сервис обязан останавливаться до shutdown.target, иначе оставшийся
+# процесс systemd-shutdown добивает уже в финальной фазе.
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/perl /usr/local/bin/a41-wmt-launcher.pl --daemon
-Restart=always
+Restart=on-failure
 RestartSec=2
 
 [Install]

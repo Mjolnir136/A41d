@@ -918,6 +918,13 @@ console=yes fb0=yes root=devtmpfs`, строки идут сверху и пер
 (`scripts/extract-stock-firmware.sh` → `/lib/firmware`) и в репозиторий не
 входят. Подробности и живая проверка — `docs/06-wifi.md`.
 
+> ⚠️ Без firmware (`WMT_SOC.cfg`) нельзя дергать `wmt_detect`: в ядре #59
+> (2026-12-14) исправлен error-path — `wmt_lib_deinit()` теперь no-op, если
+> `wmt_lib_init()` не дошёл до успеха, а `mtk_wcn_consys_hw_deinit()` не
+> дерегистрирует незарегистрированные platform driver/syscore ops (иначе был
+> Oops в `unregister_syscore_ops` и зависший shutdown, см. `docs/07-power.md`).
+> В публичном rootfs `a41-wmt-launcher` без firmware вообще не запускается.
+
 > ⚠️ История v9: `init` проверял `/sys/class/udc` **один раз**, а контроллер
 > регистрируется позже — роль peripheral включается по `otg_notify` уже после
 > старта initramfs. В v8 это маскировал встроенный legacy `g_serial`: он сам

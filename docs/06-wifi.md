@@ -359,6 +359,14 @@ dmesg | grep -E 'Calibration end|Backup success|do calibration failed'
 завершается; `wlan0` при этом уже есть, `Calibration end`/`Backup success` в dmesg
 на месте — это и есть проверка «bring-up из коробки».
 
+Без firmware CONSYS (публичная сборка) `a41-wmt-launcher.service` штатно
+пропускается (`ConditionPathExists=` для `WMT_SOC.cfg`, `WIFI_RAM_CODE_*` и
+патчей), а `a41-wmt-launcher.pl` дополнительно проверяет эти файлы сам и
+выходит с кодом 0. После копирования firmware в `/lib/firmware` нужна
+перезагрузка — тогда launcher стартует и Wi-Fi поднимается как описано выше.
+Без этой защиты вызов `wmt_detect` без `WMT_SOC.cfg` приводил к Oops в ядре и
+зависшему shutdown (подробности — `docs/07-power.md`).
+
 Признак успеха bring-up: `Calibration end` **без** `do calibration failed`,
 дальше `Backup success` и `wlan0`.
 

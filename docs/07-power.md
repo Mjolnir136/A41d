@@ -286,13 +286,76 @@ Ram console той загрузки:
 сразу поднимают его снова (VBUS). Для проверки «остаётся выключенным»
 отключайте кабель перед долгим нажатием.
 
+## Зависший shutdown из-за `a41-wmt-launcher` без firmware (2026-12-14)
+
+Симптом: удержание Power срабатывает (`удержание 2.00 с — выключаю`,
+`systemctl poweroff`), systemd начинает штатный shutdown, на экране идут
+сообщения остановки служб, но телефон зависает: SSH перестаёт отвечать, ping
+ещё идёт, питания нет. В USB-консоли:
+
+```
+systemd-shutdown[1]: Waiting for process: 508 (perl)
+...
+WARNING: CPU: 1 PID: 508 at drivers/base/driver.c:191 driver_unregister
+Unexpected driver unregister!
+... platform_driver_unregister <- mtk_wcn_consys_hw_deinit <- wmt_plat_deinit
+    <- wmt_lib_deinit <- mtk_wcn_common_drv_init <- wmt_detect_unlocked_ioctl
+Unable to handle kernel NULL pointer dereference at virtual address 00000000
+pc : __list_del_entry_valid+0x2c/0xf0
+lr : unregister_syscore_ops+0x28/0x64
+```
+
+Причина: `a41-wmt-launcher.pl` безусловно вызывал `COMBO_IOCTL_DO_MODULE_INIT`
+(`wmt_detect_init()`). В публичном образе нет `WMT_SOC.cfg`, поэтому
+`wmt_lib_init()` падал на `wmt_conf_read_file()` **до** `wmt_plat_init()`, а
+error-path `WMT_init()` всё равно звал `wmt_lib_deinit()` →
+`wmt_plat_deinit()` → `mtk_wcn_consys_hw_deinit()`, который делал
+`platform_driver_unregister()` и `unregister_syscore_ops()` для ещё не
+зарегистрированных структур. Процесс `perl` застревал в ioctl, и
+`systemd-shutdown` не мог завершить выключение (плюс Oops в ядре).
+
+Исправление (2026-12-14):
+
+* rootfs: `a41-wmt-launcher.pl` перед `wmt_detect_init()` проверяет
+  `WMT_SOC.cfg`, `WIFI_RAM_CODE_*` и все `soc1_0_*_hdr.bin`; без них выходит с
+  кодом 0. В `a41-wmt-launcher.service` те же файлы проверяются
+  `ConditionPathExists=`, `Restart=on-failure`; в `a41-wmt-launcher.service` и
+  `a41-powerkey.service` добавлены `Conflicts=shutdown.target` и
+  `Before=shutdown.target` (при `DefaultDependencies=no` без них сервисы не
+  останавливались перед shutdown).
+* ядро #59: в `wmt_lib.c` введён `g_wmt_lib_initialized` (deinit — no-op, если
+  init не дошёл до успеха), в `mtk_wcn_consys_hw.c` —
+  `g_wmt_dev_drv_registered` / `g_wmt_dbg_syscore_registered` (дерегистрация
+  только реально зарегистрированного).
+
+Проверено на устройстве 2026-12-14 (ядро `4.14.186 #59`): после прошивки
+`a41-wmt-launcher.service` пропущен (`ConditionPathExists=... was not met`),
+`systemctl --failed` пуст; удержание Power 3 с:
+
+```
+a41-powerkey: удержание 2.00 с (порог 2.0 с) — выключаю
+a41-powerkey: выполняю: /usr/bin/systemctl poweroff
+systemd[1]: Stopped a41-powerkey.service ...
+systemd-shutdown[1]: Syncing filesystems and block devices.
+systemd-shutdown[1]: Sending SIGTERM to remaining processes...
+reboot: Power down
+mt6358_misc: mt_power_off: start, clear RG_PWRHOLD (PPCCTL0=0xa08)
+```
+
+Ни `Waiting for process`, ни `Oops`/`unregister_syscore_ops` в этой загрузке нет.
+При подключённом USB-кабеле и удержании кнопки загрузчик после `Power down`
+снова поднимает AP с `androidboot.bootreason=reboot_longkey` (см. раздел «Если
+кабель подключён»); для проверки «остаётся выключенным» отключайте кабель.
+
 ## Ограничения и что учесть дальше
 
 * **Долгое удержание (>10 с)** по-прежнему даёт аппаратный сброс PMIC
   (`RG_PWRKEY_RST_EN`) — это поведение железа, демон на него не влияет.
   `CONFIG_KPD_PMIC_LPRST_TD=0` отключает только «долгое нажатие» на стороне `kpd`.
 * Демон завершает работу сразу после `systemctl poweroff` (`$fired`), повторных
-  вызовов не будет; `Restart=always` перезапустит его при отмене выключения.
+  вызовов не будет; при shutdown его штатно останавливает systemd
+  (`Conflicts=shutdown.target` / `Before=shutdown.target`), а `Restart=always`
+  перезапустит его при отмене выключения.
 * `/tmp` на устройстве — tmpfs: логи `evtest-lite.pl` после выключения теряются,
   поэтому итог проверки фиксируйте сразу (`cat /tmp/pwr.log` до poweroff).
 * Проверка после перезагрузки: `systemctl is-enabled a41-powerkey` → `enabled`,

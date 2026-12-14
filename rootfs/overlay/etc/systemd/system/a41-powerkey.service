@@ -4,6 +4,10 @@ After=local-fs.target
 # В этой системе нет systemd-logind, поэтому HandlePowerKey отработать не может;
 # кнопку Power обрабатывает этот демон.
 DefaultDependencies=no
+# Останавливаем демон штатно до shutdown.target, чтобы он не оставался
+# процессом, которого добивает systemd-shutdown.
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=simple
