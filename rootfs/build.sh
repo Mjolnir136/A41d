@@ -35,6 +35,22 @@ chroot "$R" /debootstrap/debootstrap --second-stage
 echo "=== оверлей ==="
 cp -a /work/rootfs/overlay/. "$R"/
 
+# Файлы оверлея в git принадлежат uid сборщика (1000), а cp -a переносит и
+# владельца, и групповые права каталогов на /etc и /usr. В образе всё должно
+# принадлежать root:root: каталоги 755, исполняемые файлы 755, остальные 644.
+( cd /work/rootfs/overlay && find . -mindepth 1 -print0 ) \
+    | ( cd "$R" && xargs -0 -r chown -h 0:0 )
+( cd /work/rootfs/overlay && find . -type d -print0 ) \
+    | ( cd "$R" && xargs -0 -r chmod 0755 )
+( cd /work/rootfs/overlay && find . -type f -perm /111 -print0 ) \
+    | ( cd "$R" && xargs -0 -r chmod 0755 )
+( cd /work/rootfs/overlay && find . -type f ! -perm /111 -print0 ) \
+    | ( cd "$R" && xargs -0 -r chmod 0644 )
+
+# /lib/firmware должен существовать даже в публичной сборке без firmware:
+# пользователь кладёт туда файлы из своей стоковой прошивки (docs/06-wifi.md).
+install -d -m 755 "$R/lib/firmware"
+
 # Firmware CONSYS (WIFI_RAM_CODE, ROM-патчи, WMT_SOC.cfg) из стоковой прошивки.
 # Готовится scripts/extract-stock-firmware.sh (см. docs/06-wifi.md).
 # WITH_FIRMWARE=0 — публичная сборка без проприетарных файлов Samsung/MTK
@@ -83,6 +99,10 @@ echo a41 > /etc/hostname
 grep -q '127.0.1.1 a41' /etc/hosts || echo '127.0.1.1 a41' >> /etc/hosts
 systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@ttyGS0.service a41-wifi.service a41-wmt-launcher.service
 systemctl set-default multi-user.target
+# wpa_supplicant.service из пакета — Type=dbus; dbus в минимальном образе нет,
+# поэтому сервис падает. Wi-Fi поднимает a41-wifi.service напрямую
+# (wpa_supplicant -i wlan0 ...), так что пакетный юнит маскируем.
+systemctl mask wpa_supplicant.service
 # каталог под профиль Wi-Fi (сам профиль в образ не входит — настраивается на устройстве)
 install -d -m 755 /etc/wpa_supplicant
 
@@ -124,6 +144,38 @@ else
     echo "  ok: /etc/machine-id пуст"
 fi
 [ ! -e /etc/wpa_supplicant/wpa_supplicant-wlan0.conf ] && echo "  ok: Wi-Fi профиля нет" || { echo "  НЕ ОЧИЩЕН: Wi-Fi профиль"; rc=1; }
+if [ -d /lib/firmware ]; then
+    echo "  ok: /lib/firmware"
+else
+    echo "  НЕТ КАТАЛОГА: /lib/firmware"; rc=1
+fi
+if [ "$(readlink -f /etc/systemd/system/wpa_supplicant.service 2>/dev/null)" = "/dev/null" ]; then
+    echo "  ok: wpa_supplicant.service замаскирован"
+else
+    echo "  НЕ ЗАМАСКИРОВАН: wpa_supplicant.service"; rc=1
+fi
+if [ "${WITH_FIRMWARE:-1}" = "0" ]; then
+    if [ -z "$(ls -A /lib/firmware 2>/dev/null)" ]; then
+        echo "  ok: /lib/firmware пуст (WITH_FIRMWARE=0)"
+    else
+        echo "  НЕ ОЧИЩЕН: в /lib/firmware есть файлы"; rc=1
+    fi
+fi
+if [ -z "$(find /etc /usr/local -xdev -uid +0 -print -quit 2>/dev/null)" ]; then
+    echo "  ok: /etc и /usr/local принадлежат root"
+else
+    echo "  НЕ ОЧИЩЕНЫ владельцы в /etc или /usr/local:"
+    find /etc /usr/local -xdev -uid +0 2>/dev/null | head
+    rc=1
+fi
+for d in /etc /usr /usr/local; do
+    m=$(stat -c %a "$d" 2>/dev/null || true)
+    if [ "$m" = "755" ]; then
+        echo "  ok: $d $m"
+    else
+        echo "  НЕВЕРНЫЕ ПРАВА: $d $m (ожидается 755)"; rc=1
+    fi
+done
 exit $rc
 EOS
 
