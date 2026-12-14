@@ -257,7 +257,9 @@ debugfs -R 'ls -l /lib/modules' out/rootfs.img             # пусто: мод�
 - Swap отсутствует: 4 ГБ RAM, для домашних задач хватает; при нужде — `zram`.
 - `rootfs.img` на 2 ГБ: полноценный `apt upgrade` до первого `resize2fs` может не влезть,
   поэтому расширение раздела — первое, что делает система при старте.
-- Docker в образ не устанавливался и не проверялся (ядро к нему подготовлено:
-  namespaces, cgroups, netfilter).
+- `docker.io` в публичный `rootfs.img` не входит (образ минимальный); на
+  рабочем телефоне Docker установлен вручную и проверен. Для запуска на этом
+  ядре нужен `systemd.unified_cgroup_hierarchy=0` в cmdline `boot.img`
+  (cgroup v1), установка и проверка — `docs/10-docker.md`.
 - `systemctl reload systemd-networkd` в образе не работает (нет системного
   D-Bus) — для перечитывания конфига используйте `systemctl restart systemd-networkd`.

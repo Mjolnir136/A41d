@@ -38,8 +38,9 @@ initramfs и rootfs на разделе `userdata` (~50 ГБ).
 - **USB-хост и Ethernet.** При подключении USB-C-хаба порт автоматически уходит
   в `host/source`; проверено с Lemorele TC46 + Realtek RTL8153 (`0bda:8153`,
   `r8152`): DHCP, интернет, SSH одновременно по Ethernet и Wi-Fi (Wi-Fi —
-  резервный маршрут). При отключении хаба телефон возвращается в `device/sink`
-  и RNDIS-режим.
+  резервный маршрут). При зарядке через PD-порт хаба порт остаётся хостом
+  (`PRSWAP_SRCTOSNK`), Ethernet продолжает работать; при отключении хаба
+  телефон возвращается в `device/sink` и RNDIS-режим.
 - **Скрипты и документация.** Сборка/упаковка/прошивка Heimdall, диагностика,
   USB-консоль, извлечение firmware из собственной стоковой прошивки; описание
   этапов — в `docs/` (на русском).
@@ -47,8 +48,9 @@ initramfs и rootfs на разделе `userdata` (~50 ГБ).
 ### Что проверено
 
 Загрузка Debian 12, systemd, SSH по USB-RNDIS, Wi-Fi (WMT/CONSYS, RF-калибровка,
-DHCP), USB-хост с Ethernet, возврат к ПК (RNDIS), кнопка Power, экранный лог,
-корень ~50 ГБ после `resize2fs`.
+DHCP), USB-хост с Ethernet, зарядка через PD-порт USB-хаба, возврат к ПК
+(RNDIS), кнопка Power, экранный лог, корень ~50 ГБ после `resize2fs`,
+Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgroup).
 
 ### Ограничения
 
@@ -66,7 +68,10 @@ DHCP), USB-хост с Ethernet, возврат к ПК (RNDIS), кнопка Po
   должны работать через встроенные драйверы, но не тестировались. Проверено
   горячее подключение; перезагрузка с уже подключённым хабом отдельно не
   проверялась. USB-линк — 2.0 (480 Мбит/с), скорость SSH ограничена CPU.
-- Docker не устанавливался и не проверялся (ядро подготовлено). Swap нет.
+- Docker проверен на телефоне (`docker.io` 20.10.24, `containerd` 1.6.20,
+  `runc` 1.1.5) с cgroup v1 через `systemd.unified_cgroup_hierarchy=0` в
+  cmdline `boot.img`; в публичный `rootfs.img` пакет `docker.io` не входит —
+  установка описана в `docs/10-docker.md`. Swap нет.
 - `systemctl reload systemd-networkd` не работает (нет системного D-Bus) —
   используйте `systemctl restart systemd-networkd`.
 - Выключение с подключённым USB-кабелем может привести к повторному старту
@@ -147,7 +152,8 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
-`docs/08-usb-host-net.md`, `docs/09-release.md` (на русском).
+`docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`
+(на русском).
 
 ## English
 
@@ -186,8 +192,10 @@ initramfs, and a rootfs on the `userdata` partition (~50 GB).
 - **USB host and Ethernet.** When a USB-C hub is attached, the port automatically
   switches to `host/source`; verified with a Lemorele TC46 hub + Realtek RTL8153
   (`0bda:8153`, `r8152`): DHCP, internet, and SSH over both Ethernet and Wi-Fi
-  simultaneously (Wi-Fi is the fallback route). Removing the hub returns the
-  phone to `device/sink` RNDIS mode.
+  simultaneously (Wi-Fi is the fallback route). Charging works when the charger
+  is plugged into the hub's **PD** port (`PRSWAP_SRCTOSNK`): the port stays in
+  host mode and Ethernet keeps working. Removing the hub returns the phone to
+  `device/sink` RNDIS mode.
 - **Scripts and documentation.** Build/pack/flash via Heimdall, diagnostics, USB
   console, firmware extraction from your own stock firmware; phase-by-phase
   documentation is in `docs/` (Russian).
@@ -195,8 +203,10 @@ initramfs, and a rootfs on the `userdata` partition (~50 GB).
 ### Verified
 
 Debian 12 boot, systemd, SSH over USB RNDIS, Wi-Fi (WMT/CONSYS, RF calibration,
-DHCP), USB host with Ethernet, return to PC (RNDIS), Power button, screen log,
-and ~50 GB root filesystem after `resize2fs`.
+DHCP), USB host with Ethernet, charging via the hub's PD port, return to PC
+(RNDIS), Power button, screen log, ~50 GB root filesystem after `resize2fs`,
+and Docker (`hello-world`, `alpine` with bridge networking, limits and
+device-cgroup).
 
 ### Limitations
 
@@ -214,7 +224,10 @@ and ~50 GB root filesystem after `resize2fs`.
   should work through the built-in drivers, but are untested. Hot-plug was
   verified; rebooting with the hub already attached was not separately tested.
   The USB link is 2.0 (480 Mbps); SSH throughput is CPU-bound.
-- Docker is not installed or tested (the kernel is prepared). No swap.
+- Docker is tested on the phone (`docker.io` 20.10.24, `containerd` 1.6.20,
+  `runc` 1.1.5) with cgroup v1 via `systemd.unified_cgroup_hierarchy=0` in the
+  `boot.img` cmdline; `docker.io` is not included in the public `rootfs.img` —
+  see `docs/10-docker.md` for installation. No swap.
 - `systemctl reload systemd-networkd` does not work (no system D-Bus); use
   `systemctl restart systemd-networkd`.
 - Powering off with a USB cable attached may reboot because of VBUS/bootloader

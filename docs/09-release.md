@@ -54,6 +54,12 @@ Wi-Fi на публичном образе включается после то�
 firmware из **своей** стоковой прошивки в `/lib/firmware` (инструкция в
 `INSTALL.md` внутри Linux-комплекта и в `docs/06-wifi.md`).
 
+`configs/bootimg-a41.env` содержит `systemd.unified_cgroup_hierarchy=0` —
+cmdline `boot.img` включает cgroup v1 (hybrid), без него Docker на ядре 4.14
+падает на eBPF-устройствах (`docs/10-docker.md`). Пакет `docker.io` в
+публичный `rootfs.img` не входит: после прошивки его ставят на телефон по
+инструкции из `docs/10-docker.md`.
+
 ## Проверка
 
 `make-release.sh` сам:

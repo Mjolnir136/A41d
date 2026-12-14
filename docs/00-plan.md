@@ -12,7 +12,7 @@ rootfs = Debian на `userdata` (`mmcblk0p52`, 50 ГБ) или microSD (`mmcblk1
 | 2 | initramfs: busybox, USB-консоль (ACM), USB-сеть (RNDIS/ECM), switch_root | нет | ✅ `out/initramfs.cpio.gz`, `switch_root` в Debian выполнен |
 | 3 | Rootfs Debian 12 arm64 + тест в qemu | нет | ✅ `out/rootfs.img` (Debian 12 bookworm arm64), на устройстве корень растянут на ~50 ГБ |
 | 4 | Прошивка: Heimdall → boot + userdata, первый запуск | низкий | ✅ прошито, systemd/ssh/rndis0 работают; экранный лог и тач проверены |
-| 5 | Сеть: USB → Wi-Fi (CONSYS) / USB-Ethernet; Docker | низкий | 🟡 Wi-Fi и USB-хост/Ethernet работают; Docker не проверялся |
+| 5 | Сеть: USB → Wi-Fi (CONSYS) / USB-Ethernet; Docker | низкий | ✅ Wi-Fi, USB-хост/Ethernet и Docker работают (cgroup v1 через cmdline, `docs/10-docker.md`) |
 | 6 | Харденинг 24/7: питание, зарядка, NTP, логи, доступ | — | 🟡 кнопка Power ✅; 24/7 зарядка/питание не финализированы |
 
 ## Гейт 0 (без него не прошиваем)
@@ -63,14 +63,22 @@ Download Mode: выключить → Vol Up + Vol Down → кабель → Vol
   firmware берутся из стоковой прошивки; см. `docs/06-wifi.md`
 - USB-хост/Ethernet: Type-C auto role-switch, RTL8153/`r8152`, DHCP `20-lan.network`;
   см. `docs/08-usb-host-net.md`
-- Docker: ядро уже с `USER_NS/IPC_NS/CGROUP_DEVICE/BLK_CGROUP`; `docker-ce` пока
-  не устанавливался и не проверялся
+- Docker: ✅ `docker.io` 20.10.24 (arm64), `containerd` 1.6.20, `runc` 1.1.5.
+  На 4.14 в cgroup v2 нет devices без eBPF (`bpf_prog_query` появился в 4.15),
+  поэтому в cmdline `boot.img` добавлен `systemd.unified_cgroup_hierarchy=0` —
+  systemd поднимает hybrid cgroup v1, и runc использует `devices.allow/deny`.
+  Проверены `hello-world`, `alpine` с bridge-сетью/интернетом, лимиты и
+  device-cgroup; подробности — `docs/10-docker.md`. В публичный `rootfs.img`
+  пакет `docker.io` не входит и ставится на телефон после прошивки.
 
 ## Фаза 6 — питание и кнопки
 
 - ✅ Кнопка Power: штатная цепочка PMIC MT6358 → `pmic_irq` → `kpd` → evdev `116`
   → демон `a41-powerkey.pl` → `systemctl poweroff` (без правок ядра).
   Разбор и проверка — `docs/07-power.md`, инструмент — `scripts/evtest-lite.pl`.
+- ✅ Зарядка через USB-хаб: работает при подключении зарядки в PD-порт хаба
+  (не DP): `power_role=sink`, `data_role=host`, `PRSWAP_SRCTOSNK`, Ethernet
+  продолжает работать; правок ядра не потребовалось (`docs/08-usb-host-net.md`).
 - ⬜ Поведение по зарядке/питанию 24/7 (`pm_power_off`, PWRHOLD, ограничение тока)
 
 ## Риски и откат

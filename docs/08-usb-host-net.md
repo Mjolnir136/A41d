@@ -61,6 +61,47 @@ default via <WIFI-GW> dev wlan0   proto dhcp src <WIFI-IP> metric 1024
 > Проверено горячее подключение хаба. Перезагрузка с уже подключённым хабом
 > отдельно не проверялась; конфиг `20-lan.network` при этом лежит в образе.
 
+## Питание и зарядка через хаб
+
+Хаб можно использовать одновременно как USB-хост (Ethernet) и для питания
+телефона, но **зарядка работает только тогда, когда зарядное устройство
+подключено в PD-порт хаба**, а не в порт DP. Ethernet-кабель при этом остаётся
+в LAN-порту хаба.
+
+Проверено с Lemorele TC46 (зарядка в PD-порту):
+
+```
+data_role  → [host] device        # хост-режим сохраняется
+power_role → source [sink]        # активен sink (power role swap)
+dmesg      → PRSWAP_SRCTOSNK
+/sys/class/power_supply/usb/online              → 1
+/sys/class/power_supply/s2mu106-charger/online  → 1
+is_charging = 1, ichgin ≈ 282–314 mA, current_now ≈ +190 mA
+enx<MAC>: link 1000 Мбит/с, 192.168.1.97/24, curl http://deb.debian.org/ → HTTP 200
+```
+
+То есть при подключении зарядки в PD-порт контроллер `s2mu106`/PD выполняет
+Power Role Swap `source → sink` (`PRSWAP_SRCTOSNK`), зарядник видит вход
+`usb/online=1`, батарея заряжается, а USB-хост и Ethernet продолжают
+работать. **Правок ядра для зарядки не потребовалось** — вся логика уже в
+штатных драйверах `s2mu106`/MUIC/PD.
+
+> После полного заряда (SOC 100 %) `is_charging` становится `0`,
+> `s2mu106-charger/online` → `0`, `ichgin` падает — это штатное завершение
+> зарядки, а не потеря хаба; Ethernet при этом продолжает работать.
+
+Проверка:
+
+```sh
+cat /sys/class/typec/port0/data_role /sys/class/typec/port0/power_role
+cat /sys/class/power_supply/usb/online
+cat /sys/class/power_supply/s2mu106-charger/online
+cat /sys/class/power_supply/s2mu106-charger/current_now
+dmesg | grep -iE 'PRSWAP|is_charging|ichgin' | tail
+ip -br a
+ethtool enx<MAC> | grep -E 'Speed|Link detected'
+```
+
 ## Как это работает в ядре
 
 Цепочка переключения роли (всё уже в дереве):
@@ -158,8 +199,12 @@ curl -4 -sS -o /dev/null -w '%{http_code}\n' http://deb.debian.org/
 3. Если хост-режим не стартует при связанном gadget — отвязать UDC
    (`echo '' > /sys/kernel/config/usb_gadget/a41/UDC`) и перевоткнуть хаб;
    вернуть: `echo musb-hdrc > /sys/kernel/config/usb_gadget/a41/UDC`.
-4. Питание: хаб получает 5 В от OTG-буста телефона; PD/зарядный вход хаба
-   при первом тесте не подключать, телефон к ПК одновременно не подключать.
+4. Питание: хаб получает 5 В от OTG-буста телефона. Для одновременной зарядки
+   подключайте зарядное устройство **только в PD-порт хаба** (не в DP-порт);
+   телефон к ПК одновременно не подключать. Если зарядки нет — проверьте
+   `power_role` (должен быть активен `sink`), `usb/online` и
+   `s2mu106-charger/online`; при подключении зарядки в DP-порт swap не
+   происходит.
 5. Если сетевой интерфейс не сконфигурировался — `systemctl restart
    systemd-networkd` (см. примечание про reload выше) и проверить, что имя
    попадает под `eth*`/`enx*`/`usb*` в `20-lan.network`.
