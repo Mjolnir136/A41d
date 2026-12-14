@@ -1,0 +1,5 @@
+[Match]
+Name=rndis0 usb*
+
+[Network]
+Address=172.16.42.2/24

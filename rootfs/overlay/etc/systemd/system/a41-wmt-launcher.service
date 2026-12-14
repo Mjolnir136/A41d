@@ -1,0 +1,16 @@
+[Unit]
+Description=A41 WMT launcher (CONSYS/MT6768 ROM patch + STP mode, userspace part of wmt_launcher)
+After=local-fs.target
+# Ядро (wmt_drv) при power-on Wi-Fi спрашивает через /dev/stpwmt имена ROM-патчей
+# ("srh_rom_patch") и MCU-патча ("srh_patch"). Без этого демона
+# mtk_wcn_soc_rom_patch_dwn() падает по таймауту и Wi-Fi не включается.
+DefaultDependencies=no
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/perl /usr/local/bin/a41-wmt-launcher.pl --daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+# ПРИМЕР профиля Wi-Fi (как есть НЕ используется — в образ SSID/пароль не входят).
+#
+# Настройка уже на устройстве, после прошивки, одним из способов:
+#
+#   a41-wifi-setup.sh "<SSID>" "<пароль>"     # рекомендовано
+#
+#   # либо вручную:
+#   wpa_passphrase "<SSID>" "<пароль>" \
+#       | grep -v '^[[:space:]]*#psk=' \
+#       > /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+#   chmod 600 /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+#   systemctl restart a41-wifi.service
+#
+# Итоговый формат файла:
+#
+# network={
+#     ssid="МОЙ_SSID"
+#     psk=<hex из wpa_passphrase>
+# }

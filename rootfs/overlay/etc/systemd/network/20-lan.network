@@ -1,0 +1,8 @@
+[Match]
+Name=eth* enx* usb*
+
+[Network]
+DHCP=yes
+
+[DHCPv4]
+RouteMetric=100

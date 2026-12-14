@@ -1,0 +1,12 @@
+[Unit]
+Description=Первичное расширение rootfs на весь раздел USERDATA
+ConditionPathExists=!/var/lib/a41-firstboot-done
+After=local-fs.target
+Before=ssh.service multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a41-firstboot.sh
+
+[Install]
+WantedBy=multi-user.target

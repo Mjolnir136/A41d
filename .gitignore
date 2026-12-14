@@ -1,0 +1,33 @@
+# Исходники ядра (клон отдельно) и артефакты сборки
+kernel-src/
+out/
+
+# Промежуточные каталоги сборки
+rootfs/rootfs.dir/
+rootfs/_stage*.sh
+initramfs/rootfs/
+initramfs/busybox-1.36.1/
+initramfs/*.tar.bz2
+
+# Стоковые прошивки и готовые образы (не публикуются)
+stock/
+*.img
+*.img.gz
+*.tar
+*.tar.md5
+*.tar.xz
+*.tar.bz2
+*.lz4
+*.zip
+*.pit
+
+# Референс A31 не коммитим (нужный парсер скопирован в toolchain/mkbootimg/)
+toolchain/a31-ref/
+
+# Личные фото/скриншоты (не публикуются)
+screen/
+
+# Мусор
+*.log
+__pycache__/
+*.pyc

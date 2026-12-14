@@ -1,0 +1,698 @@
+#!/bin/busybox sh
+# ============================================================================
+# stage-1 init для a41 (Debian on Galaxy A41)
+# Задачи:
+#   1. смонтировать proc/sys/dev
+#   2. поднять USB-gadget: ACM-консоль (ttyGS0) + сеть (rndis/ecm/ncm)
+#   3. найти и смонтировать rootfs, уйти в switch_root
+#
+# Параметры ядра:
+#   console=ttyGS0            консоль на USB (ACM)
+#   a41.net=rndis|ecm|ncm|none   сетевой USB-интерфейс (по умолчанию rndis)
+#   a41.root=/dev/mmcblk0p52  устройство rootfs (по умолчанию)
+#   a41.debug                 не уходить в switch_root, дать шелл
+#
+# Прогресс init пишется в /a41-stage (функция mark) — этот файл читает драйвер
+# a41_screenlog и рисует его в шестой строке кадра (S=...). Канал не зависит ни
+# от /dev/kmsg, ни от console_loglevel, ни от applet'ов busybox.
+# ============================================================================
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+
+# Версия initramfs. Видна в шестой строке кадра (S=...) — по фотографии сразу
+# понятно, какой образ реально загрузился: строка 1 кадра принадлежит драйверу
+# (v17), а init обновляется отдельно от ядра.
+INIT_V=18
+
+# --- канал «init -> экран»: /a41-stage ---------------------------------------
+# Драйвер a41_screenlog читает этот файл и рисует его в шестой строке кадра
+# (S=...). Запись — это перенаправление самого шелла, поэтому она работает без
+# /dev, /proc, /sys и без applet'ов busybox: даже если всё остальное мертво, по
+# строке S= видно, докуда дошёл init. Если /init не исполнялся вовсе, файла нет
+# и в кадре остаётся S=<no stage file>.
+mark() { printf '%s' "$*" > /a41-stage 2>/dev/null; }
+mark "01 init v$INIT_V started (shell alive)"
+
+# Симлинки applet'ов ставим явно и проверяем результат: без mount/mknod/cat
+# каждая следующая строка молча падает с «command not found» (stderr уходит
+# в никуда, потому что /dev/console ещё не создан), и init выглядит мёртвым.
+# Штатный путь — `busybox --install -s /bin` (CONFIG_FEATURE_INSTALLER=y в
+# busybox-1.36.1 defconfig); если он не сработал, делаем ссылки сами.
+BB=/bin/busybox
+$BB --install -s /bin 2>/dev/null || true
+if [ ! -x /bin/mount ]; then
+    for a in mount umount sh cat sed grep dd ls ln mkdir mknod mdev sleep \
+             seq tr cut head tail wc dmesg ip ifconfig switch_root mountpoint \
+             setsid find blkid printf true false env chroot sync touch \
+             poweroff reboot; do
+        [ -e "/bin/$a" ] || $BB ln -sf busybox "/bin/$a" 2>/dev/null
+    done
+fi
+mark "02 applets: mount=$([ -x /bin/mount ] && echo ok || echo MISSING)"
+
+msg() {
+    # ВАЖНО: только ASCII. Экранный лог рисуется шрифтом font_vga_8x16, и
+    # a41_screenlog отбрасывает любой символ вне 0x20..0x7e (см. sl_puts():
+    # `if (ch <= ' ' || ch >= 0x7f) continue`). Кириллица в UTF-8 — это байты
+    # 0xD0/0xD1, т.е. русские буквы на экране не рисуются ВООБЩЕ: от фразы
+    # остаются только пробелы и ASCII-огрызки. Поэтому все экранные строки —
+    # по-английски.
+    echo "[a41-init] $*"
+    # дублируем в printk: /dev/console может быть мёртв (нет tty0/ttyGS0),
+    # а экранный лог ядра (a41_screenlog) читает именно printk.
+    # Уровень 1 (KERN_ALERT): проходит при любом console_loglevel >= 2, т.е. и
+    # при `loglevel=3` в diag-cmdline, и после quiet_screen. В v14 стоял уровень
+    # 2 (KERN_CRIT) — и на фото 15:01 не появилось ни строки, поэтому берём 1:
+    # у него запас, если реальный уровень консоли окажется ниже ожидаемого.
+    # Уровень 3 (KERN_ERR) не годится: вендорские драйверы печатают на нём дампы
+    # регистров (s2mu106_test_read() -> pr_err), и при loglevel=4 именно они
+    # забивали экран (фото 14:49).
+    echo "<1>[a41-init] $*" > /dev/kmsg 2>/dev/null || true
+}
+
+# --- вибро-маркеры этапов ----------------------------------------------------
+# Экран при отладке может быть мёртвым (fbcon/VT), USB-gadget — не подняться,
+# поэтому «докуда дошёл init» сообщаем вибрацией:
+#   stage N  — один короткий «пик» (200 мс) на каждом этапе; сколько пиков
+#              услышали, на таком этапе init и находится (см. stage())
+#   5 коротких  — rootfs не найден (дальше висим, не паникуем)
+#   2 длинных   — дошли до switch_root
+#   1 очень длинная — switch_root не сработал
+vibrate() { # vibrate <мс>
+    local ms=$1 d
+    for d in /sys/class/timed_output/vibrator/enable \
+             /sys/class/vibrator/vibrator/activate; do
+        [ -w "$d" ] || continue
+        case "$d" in
+            */activate)
+                [ -w /sys/class/vibrator/vibrator/duration ] &&
+                    echo "$ms" > /sys/class/vibrator/vibrator/duration 2>/dev/null
+                echo 1 > "$d" 2>/dev/null
+                sleep "0.$(printf '%03d' "$(( ms > 999 ? 999 : ms ))")" 2>/dev/null || sleep 1
+                echo 0 > "$d" 2>/dev/null
+                ;;
+            *)  echo "$ms" > "$d" 2>/dev/null ;;
+        esac
+        return 0
+    done
+    return 1
+}
+
+beeps() { # beeps <сколько> <мс>
+    local i=0
+    while [ "$i" -lt "$1" ]; do
+        vibrate "$2"
+        sleep 0.15 2>/dev/null || true
+        i=$((i+1))
+    done
+}
+
+# --- «экранный» маркер -------------------------------------------------------
+# fbcon рисует логотип, но текст может не появляться. Прямая заливка /dev/fb0
+# даёт независимую проверку канала «ядро -> экран» и заодно контрастный фон:
+#   серый 0x80 — init стартовал
+#   светло-серый 0xC0 — дошли до switch_root
+#   тёмно-серый 0x40 — ошибка (rootfs не найден / switch_root не сработал)
+fill_fb() { # fill_fb <байт в восьмеричном виде, напр. 200 = 0x80>
+    local byte=$1 fb=/dev/fb0 bpp vs w h blocks
+    [ -w "$fb" ] || return 1
+    bpp=$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null) || return 1
+    vs=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null) || return 1
+    [ -n "$bpp" ] && [ -n "$vs" ] || return 1
+    w=${vs%,*}
+    h=${vs#*,}
+    case "$w$h$bpp" in *[!0-9]*|"") return 1 ;; esac
+    blocks=$(( (w * h * bpp / 8 + 65535) / 65536 ))
+    [ "$blocks" -gt 0 ] || return 1
+    tr '\000' "\\$byte" < /dev/zero | dd of="$fb" bs=65536 count="$blocks" 2>/dev/null
+    return 0
+}
+
+# PID1 не имеет права выходить: ядро паникует («Attempted to kill init»), а
+# IPANIC (CONFIG_MTK_AEE_IPANIC) вместо зависания перезагружает телефон —
+# именно это и выглядит как «пингвины и ребут».
+idle_forever() {
+    mark "30 idle_forever: PID1 stays alive, no panic"
+    msg "stay alive forever (PID1 must not exit) - no panic, no reboot"
+    while true; do sleep 3600; done
+}
+
+# Узлы /dev, без которых молча умирает весь вывод init.
+#
+# Если devtmpfs не смонтировался, `mdev -s` создаёт только те узлы, для которых
+# есть запись в /sys/class (fb0, mmcblk*, tty*). /dev/kmsg, /dev/console и
+# /dev/null в sysfs не значатся — их не появляется вообще. Тогда каждый
+# `echo ... > /dev/kmsg` падает, stderr уходит в /dev/null, и на экране нет ни
+# одной строки init при живом OSD драйвера — ровно фото 15:01 (пустой экран,
+# счётчики драйвера тикают). Поэтому создаём узлы сами, если их нет.
+ensure_dev_nodes() {
+    [ -e /dev/null ]    || mknod -m 666 /dev/null    c 1 3  2>/dev/null
+    [ -e /dev/zero ]    || mknod -m 666 /dev/zero    c 1 5  2>/dev/null
+    [ -e /dev/kmsg ]    || mknod -m 600 /dev/kmsg    c 1 11 2>/dev/null
+    [ -e /dev/console ] || mknod -m 600 /dev/console c 5 1  2>/dev/null
+    [ -e /dev/tty ]     || mknod -m 666 /dev/tty     c 5 0  2>/dev/null
+    local k c f d
+    [ -e /dev/kmsg ]    && k=yes || k=no
+    [ -e /dev/console ] && c=yes || c=no
+    [ -e /dev/fb0 ]     && f=yes || f=no
+    grep -q ' /dev devtmpfs' /proc/mounts 2>/dev/null && d=devtmpfs || d=tmpfs+mdev
+    msg "dev nodes: kmsg=$k console=$c fb0=$f root=$d"
+}
+
+mark "03 mount proc"
+mount -t proc     proc     /proc
+mark "04 mount sysfs"
+mount -t sysfs    sysfs    /sys
+mark "05 mount dev"
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || { mount -t tmpfs tmpfs /dev; mdev -s; }
+mark "06 mkdir dev/pts run newroot"
+mkdir -p /dev/pts /dev/shm /run /newroot
+mark "07 mount devpts+run"
+mount -t devpts devpts /dev/pts 2>/dev/null || true
+mount -t tmpfs  tmpfs  /run
+mark "08 mounts done"
+
+# Самопроверка канала до экрана: уровень 0 (EMERG) печатается даже при
+# console_loglevel=1. Если и этой строки на экране нет, значит до консоли не
+# доходит вообще ничего из userspace — тогда читать надо строку S= (проба
+# драйвера) и вибро-маркеры (см. stage()).
+mark "09 dev nodes"
+ensure_dev_nodes
+mark "10 probe0 -> /dev/kmsg"
+echo "<0>[a41-init] PROBE0 emerg: userspace has kmsg" > /dev/kmsg 2>/dev/null || true
+
+msg "init start: proc/sys/dev/run mounted"
+mark "11 fill_fb 200"
+fill_fb 200
+
+CMDLINE=$(cat /proc/cmdline)
+msg "cmdline: $CMDLINE"
+
+get_param() { # get_param <key> <default>
+    local v
+    v=$(echo " $CMDLINE " | sed -n "s/.* $1=\([^ ]*\).*/\1/p")
+    [ -n "$v" ] && echo "$v" || echo "$2"
+}
+
+NET_FN=$(get_param a41.net rndis)
+ROOTDEV=$(get_param a41.root /dev/mmcblk0p52)
+ROOTFS_TYPE=$(get_param a41.rootfstype ext4)
+DEBUG=$(echo "$CMDLINE" | grep -c 'a41\.debug' || true)
+# Режим экрана: quiet (по умолчанию, loglevel=3) или loud (printk=8).
+# loud — диагностический: печатается ВСЁ, включая вендорский спам. Это
+# единственный признак «init жив», не зависящий ни от /dev/kmsg, ни от уровня
+# наших сообщений: спам идёт из ядра и до экрана доходит (фото 14:38/14:49
+# забиты им). Пустой экран при loud = init не выполняется вовсе.
+SCREEN=$(get_param a41.screen quiet)
+mark "12 opts: net=$NET_FN root=$ROOTDEV screen=$SCREEN debug=$DEBUG"
+
+if [ "$SCREEN" = loud ]; then
+    echo 8 > /proc/sys/kernel/printk 2>/dev/null
+    msg "SCREEN=loud: printk=8 -> kernel spam must fill the screen"
+fi
+
+# Поиск rootfs по маркеру /etc/a41-rootfs. Нужен, когда номер раздела в cmdline
+# не совпал с реальным (USERDATA не mmcblk0p52) — тогда смонтируем тот, в котором
+# лежит наша файловая система.
+find_rootfs_by_marker() {
+    for dev in /dev/mmcblk0p* /dev/mmcblk1p* /dev/sda* /dev/sdb*; do
+        [ -b "$dev" ] || continue
+        [ "$dev" = "$ROOTPART" ] && continue
+        mount -t "$ROOTFS_TYPE" -o ro "$dev" /newroot 2>/dev/null || continue
+        if [ -e /newroot/etc/a41-rootfs ]; then
+            umount /newroot
+            echo "$dev"
+            return 0
+        fi
+        umount /newroot
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# USB gadget: ACM (консоль) + сеть
+# ---------------------------------------------------------------------------
+
+# Имя usb-netdev. Жёстко «usb0» писать нельзя: имя задаёт сама функция гаджета,
+# и на этом ядре (Samsung-патч f_rndis) оно `rndis0`, а не `usb0` — из-за этого
+# отчёт v17 печатал usb0=no при живом интерфейсе (проверено на телефоне:
+# /sys/class/net = rndis0). Плюс после перепривязки UDC номер может смениться
+# (usb%d). Поэтому перебираем известные шаблоны, но НЕ широкий `r*`: на телефоне
+# есть rmnet0..rmnet20, и они к гаджету отношения не имеют.
+net_name() {
+    local d
+    for d in /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ecm* \
+             /sys/class/net/ncm* /sys/class/net/eth*; do
+        # ${d##*/} вместо basename: функция может понадобиться до того, как
+        # applet'ы busybox установлены.
+        [ -e "$d" ] && { echo "${d##*/}"; return 0; }
+    done
+    echo none
+}
+
+# Поднять netdev и повесить статический адрес (хост обычно 172.16.42.1).
+# Вызывается ДВА раза: после первого бинда гаджета и после перепривязки UDC в
+# usb_doctor. При unbind netdev уничтожается, при bind создаётся заново — уже
+# down и без адреса; если это не повторить, хост шлёт кадры в никуда и ловит
+# "NETDEV WATCHDOG: transmit queue 0 timed out".
+net_up() {
+    local i d n=""
+    for i in $(seq 1 20); do
+        n=$(net_name)
+        if [ "$n" != none ]; then
+            ip link set "$n" up 2>/dev/null || true
+            ip addr add 172.16.42.2/24 dev "$n" 2>/dev/null || true
+            msg "net: $n up ($(ip -4 addr show "$n" 2>/dev/null | tr -s ' ' | grep inet))"
+            return 0
+        fi
+        sleep 0.2
+    done
+    msg "net: no usb netdev, /sys/class/net = [$(ls /sys/class/net 2>/dev/null | tr '\n' ' ')]"
+    return 1
+}
+
+setup_gadget() {
+    # configfs мог не смонтироваться, а ошибку раньше глушили: «нет USB» и ни
+    # одной строки в логе. Проверяем по /proc/mounts (proc уже смонтирован).
+    if ! grep -q ' /sys/kernel/config ' /proc/mounts 2>/dev/null; then
+        mount -t configfs none /sys/kernel/config 2>/dev/null \
+            || { msg "ERROR: configfs mount failed - no gadget"; return 1; }
+    fi
+    local G=${GADGET:-/sys/kernel/config/usb_gadget/a41}
+    [ -d "$G" ] && { msg "gadget already exists"; return 0; }
+
+    mark "13 gadget: create $G"
+    msg "gadget: configfs ok, creating $G"
+    mkdir -p "$G" 2>/dev/null
+    [ -e "$G/idVendor" ] \
+        || { msg "ERROR: $G not created (CONFIG_USB_CONFIGFS?)"; return 1; }
+    msg "gadget: dir created, writing descriptors"
+    echo 0x1d6b   > "$G/idVendor"
+    echo 0x0104   > "$G/idProduct"
+    echo 0x0200   > "$G/bcdUSB"
+    echo 0x0100   > "$G/bcdDevice"
+
+    mkdir -p "$G/strings/0x409"
+    echo "Samsung"            > "$G/strings/0x409/manufacturer"
+    echo "Galaxy A41 (Debian)" > "$G/strings/0x409/product"
+    echo "A41SERVER0001"       > "$G/strings/0x409/serialnumber"
+
+    mkdir -p "$G/configs/c.1/strings/0x409"
+    echo "acm+net" > "$G/configs/c.1/strings/0x409/configuration"
+    echo 250       > "$G/configs/c.1/MaxPower"
+
+    # ACM -> /dev/ttyGS0 (консоль)
+    mkdir -p "$G/functions/acm.gs0" 2>/dev/null
+    [ -d "$G/functions/acm.gs0" ] \
+        || msg "ERROR: acm.gs0 not created (CONFIG_USB_CONFIGFS_ACM?)"
+    ln -sf "$G/functions/acm.gs0" "$G/configs/c.1/" 2>/dev/null || true
+
+    # сеть
+    case "$NET_FN" in
+        rndis) mkdir -p "$G/functions/rndis.usb0"
+               ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true ;;
+        ecm)   mkdir -p "$G/functions/ecm.usb0"
+               ln -sf "$G/functions/ecm.usb0"   "$G/configs/c.1/" 2>/dev/null || true ;;
+        ncm)   mkdir -p "$G/functions/ncm.usb0"
+               ln -sf "$G/functions/ncm.usb0"   "$G/configs/c.1/" 2>/dev/null || true ;;
+        none)  msg "usb net disabled (a41.net=none)" ;;
+        *)     msg "unknown a41.net=$NET_FN, using rndis"
+               mkdir -p "$G/functions/rndis.usb0"
+               ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true ;;
+    esac
+
+    msg "gadget: acm.gs0 + $NET_FN linked into c.1"
+
+    # UDC (dwc3) регистрируется не мгновенно: при CONFIG_USB_DWC3_DUAL_ROLE
+    # роль peripheral включается по extcon/role-switch уже после старта
+    # initramfs. В v8 USB спасал встроенный legacy g_serial — он сам биндится к
+    # UDC, когда тот появляется. В v9 его нет, поэтому ждём UDC здесь: раньше
+    # проверка была однократной, и при пустом /sys/class/udc гаджет не
+    # поднимался вообще (на хосте не появлялось ни одного USB-устройства).
+    local udc="" i
+    mark "14 gadget: wait /sys/class/udc"
+    msg "gadget: waiting /sys/class/udc (20s max)"
+    for i in $(seq 1 100); do
+        udc=$(ls /sys/class/udc 2>/dev/null | head -n1)
+        [ -n "$udc" ] && break
+        sleep 0.2
+    done
+    if [ -z "$udc" ]; then
+        msg "ERROR: no UDC after 20s (/sys/class/udc empty) - USB dead"
+        return 1
+    fi
+    mark "15 gadget: udc=$udc, bind next"
+    msg "UDC=$udc (waited ~$((i / 5))s), binding gadget"
+    UDC_NAME="$udc"   # нужен usb_doctor для повторной привязки
+    for i in 1 2 3 4 5; do
+        if udc_write "$udc" 10; then
+            msg "gadget bound to UDC=$udc (net=$NET_FN)"
+            break
+        fi
+        msg "UDC bind failed (try $i), retry in 1s"
+        sleep 1
+    done
+
+    # статический адрес на usb-интерфейсе (хост обычно 172.16.42.1).
+    # Имя netdev не жёстко usb0 (см. net_name), и после перепривязки UDC в
+    # usb_doctor это повторяется ещё раз — там netdev создаётся заново.
+    net_up
+}
+
+# Консоль: интерактивный шелл на ttyGS0 — только для отладки или аварийного случая.
+# В нормальной загрузке на ttyGS0 работает getty из rootfs (serial-getty@ttyGS0):
+# процесс, запущенный здесь, пережил бы switch_root и мешал бы getty.
+#
+# Шелл перезапускается: при переподключении кабеля гаджет закрывает порт, шелл
+# получает EOF и выходит — без перезапуска консоль осталась бы мёртвой до
+# перезагрузки телефона.
+console_shell() {
+    local i
+    for i in $(seq 1 150); do
+        if [ -c /dev/ttyGS0 ]; then
+            msg "console: ttyGS0 found, starting debug shell"
+            while true; do
+                setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+                sleep 1
+            done &
+            return 0
+        fi
+        sleep 0.2
+    done
+    msg "ERROR: no ttyGS0 after 30s - no USB console (see above)"
+}
+
+# ---------------------------------------------------------------------------
+# Диагностика USB
+# ---------------------------------------------------------------------------
+# Экран показывает только хвост лога (последние ~71 строку из буфера на 200), а
+# сообщения setup_gadget уходили вверх за секунды: вендорские драйверы печатают
+# десятки строк в секунду. Поэтому в режиме a41.debug в diag-cmdline стоит
+# `loglevel=3` (на экран проходят только уровни 0..2), quiet_screen страхует это
+# на ходу, а раз в 20 с повторяется отчёт из шести коротких строк — он
+# гарантированно попадает в кадр:
+#   usb:  udc=[]    — /sys/class/udc пуст: контроллер не зарегистрировался
+#         bound=[]  — гаджет не привязан к UDC (echo $udc > UDC не прошёл)
+#         ttyGS0=no — ACM-функция не поднялась (консоли не будет)
+#   net:  carrier=1 — хост перечислил и сконфигурировал usb0 (f_rndis ->
+#                     gether_connect на set_alt(1)); 0 — хост нас не видит
+#   muic: att=[]      — что MUIC видит в разъёме (No VPS — ничего)
+#         st=[]       — пусто, пока MUIC не переведён в USB (ATTACHED_DEV_USB)
+#         adc=[] vbus=[] — ADC-код и напряжение на VBUS
+#   psu:  online-состояние всех power_supply + статус батареи
+#   cab:  вердикт usb_cable_connected() из dmesg (1 = режим peripheral)
+#
+# MUIC (S2MU106) — это USB-переключатель COM1/COM2 между разъёмом и AP.
+# Пока он не переведён в USB, телефон заряжается (VBUS виден заряднику), но
+# D+/D- до PHY AP не доходят: на хосте не появляется вообще ничего, хотя
+# musb_start() и pull-up в ядре уже отработали. В Download Mode этот
+# переключатель ставит загрузчик, поэтому heimdall видит телефон всегда.
+GADGET=/sys/kernel/config/usb_gadget/a41
+
+rd()   { [ -r "$1" ] && tr -d '\n' < "$1" || echo "?"; }
+have() { [ -e "$1" ] && echo yes || echo no; }
+# /sys/class/udc — каталог, читать его как файл нельзя: нужен список записей
+udc_name() { ls /sys/class/udc 2>/dev/null | head -n1; }
+
+psu_line() {
+    local p s=""
+    for p in /sys/class/power_supply/*; do
+        [ -e "$p/online" ] || continue
+        s="$s ${p##*/}=$(rd "$p/online")"
+    done
+    echo "$s bat=$(rd /sys/class/power_supply/battery/status)/$(rd /sys/class/power_supply/battery/capacity)"
+}
+
+# Гасим ядерный спам на экранной консоли.
+#
+# a41_screenlog — обычная struct console, поэтому её вывод режется по
+# console_loglevel (kernel/printk/printk.c: suppress_message_printing() =
+# level >= console_loglevel при ignore_loglevel=0).
+#
+# Основной фильтр теперь СТАТИЧЕСКИЙ: в diag-cmdline стоит `loglevel=3` без
+# `ignore_loglevel` (configs/bootimg-a41-diag.env). Он действует с первого
+# printk, поэтому спам (pr_info/pr_notice драйверов, printk_deferred у spm,
+# initcall_debug) на экран не проходит вовсе, а наши <2>[a41-init] — проходят.
+#
+# Почему 3, а не 4: на v13 с `loglevel=4` экран всё равно был забит — уцелевшие
+# строки оказались KERN_ERR (3), их печатают вендорские драйверы, например
+# s2mu106_test_read() -> pr_err() с дампом 45 регистров по запросу
+# POWER_SUPPLY_EXT_PROP_MONITOR_WORK от sec_bat_monitor_work (фото 14:49).
+# На уровне 3 такие строки отфильтрованы; настоящие ошибки ядра никуда не
+# деваются — они остаются в dmesg.
+#
+# quiet_screen ниже — страховка на случай cmdline без loglevel=3: снимает
+# ignore_loglevel (module_param(..., S_IWUSR) — снимается на ходу) и ставит
+# console_loglevel=3. Вызывается ДО setup_gadget: если бинд UDC застревает в
+# ядре, экран уже приглушён и стадийные сообщения читаемы (в v12 он вызывался
+# после и при зависании бинда не выполнялся вообще).
+quiet_screen() {
+    # В режиме loud экран не приглушаем: спам ядра и есть индикатор «init жив».
+    if [ "${SCREEN:-quiet}" = loud ]; then
+        msg "quiet_screen skipped: a41.screen=loud"
+        return 0
+    fi
+    # Вызывается дважды (до setup_gadget и в ветке a41.debug): второй раз — no-op.
+    QUIET_DONE=${QUIET_DONE:-0}
+    [ "$QUIET_DONE" = 1 ] && return 0
+    QUIET_DONE=1
+
+    echo 0 > /sys/module/printk/parameters/ignore_loglevel 2>/dev/null
+    echo "3 3 1 7" > /proc/sys/kernel/printk 2>/dev/null
+
+    # Заливку 80 пустых строк (v14) убрали: при loglevel=3 до нас на экран
+    # проходит только уровень <=2, т.е. старое содержимое кадра и так почти
+    # пустое, а флуд скрывал от отчёта весь экран, если печать обрывалась.
+    msg "screen quiet: ignore_loglevel=$(rd /sys/module/printk/parameters/ignore_loglevel) printk=$(rd /proc/sys/kernel/printk)"
+}
+
+# --- этапы: строка в printk + «пик» вибрацией --------------------------------
+# Экран может молчать по трём разным причинам (нет /dev/kmsg, фильтр уровня,
+# зависание бинда UDC), а вибратор идёт через sysfs и работает всегда. Поэтому
+# каждый этап отмечается одним коротким «пиком»: сколько пиков услышали — на
+# таком этапе init и находится. Номера совпадают с "S<N>" в строке printk.
+up_secs() { cut -d' ' -f1 /proc/uptime 2>/dev/null || echo '?'; }
+
+stage() { # stage <номер> <что произошло>
+    mark "S$1 up=$(up_secs)s: $2"
+    msg "S$1 up=$(up_secs)s: $2"
+    vibrate 200
+}
+
+# Запись в $GADGET/UDC «неблокирующе».
+#
+# echo $udc > .../usb_gadget/a41/UDC уходит в usb_gadget_probe_driver() ->
+# musb_gadget_start() -> musb_start(), и если PHY/регулятор не отвечает, запись
+# встаёт в непрерываемый сон. Тогда init висит на ней вечно: ни отчёта, ни
+# сообщений (именно это и вышло на v12 — на фото t=138..141 c alive печатается,
+# а блока отчёта нет: status_report стоит после setup_gadget). Поэтому пишем в
+# фоновой подоболочке и ждём не дольше $2 секунд: по строке «ТАЙМАУТ» на экране
+# видно, что застрял именно бинд, а init продолжает работу и печатает отчёт.
+udc_write() { # udc_write <значение> [секунд]
+    local v=$1 w=${2:-10} p i=0
+    ( echo "$v" > "$GADGET/UDC" ) 2>/dev/null &
+    p=$!
+    while [ "$i" -lt $((w * 5)) ]; do
+        if ! kill -0 "$p" 2>/dev/null; then
+            wait "$p" 2>/dev/null || return 1
+            return 0
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    msg "TIMEOUT: write '$v' to UDC did not return in ${w}s - kernel stuck in bind/unbind"
+    return 1
+}
+
+usb_report() {
+    # Номер отчёта — чтобы по фото было видно, что блоки обновляются, а не
+    # «залипли» на последнем.
+    REPORT_N=$((${REPORT_N:-0} + 1))
+    msg "========== usb report #$REPORT_N =========="
+    msg "udc=[$(udc_name)] bound=[$(rd "$GADGET/UDC")]"
+    msg "ttyGS0=$(have /dev/ttyGS0) net=[$(ls /sys/class/net 2>/dev/null | tr '\n' ' ')]"
+    # carrier=1 у usb0 — прямое доказательство, что ХОСТ нас перечислил и
+    # сконфигурировал: f_rndis вызывает gether_connect() на set_alt(1) от хоста,
+    # и только тогда кадровый драйвер поднимает несущую. До энумерации carrier=0.
+    msg "net: carrier=[$(rd /sys/class/net/usb0/carrier)] oper=[$(rd /sys/class/net/usb0/operstate)] speed=[$(rd /sys/class/net/usb0/speed)]"
+    msg "net: carrier=1 => HOST enumerated (0/+=no)"
+    msg "muic: att=[$(rd /sys/class/sec/switch/attached_dev)] st=[$(rd /sys/class/sec/switch/usb_state)]"
+    msg "muic: adc=[$(rd /sys/class/sec/switch/adc)] vbus=[$(rd /sys/class/sec/switch/vbus_value)] usb_en=[$(rd /sys/class/sec/switch/usb_en)]"
+    msg "psu: $(psu_line)"
+    msg "cab: [$(dmesg 2>/dev/null | grep -o 'usb_cable_connected: .' | tail -n1)] 1=peripheral-mode"
+}
+
+# Поэтапный подъём USB: каждый шаг проверяет одну гипотезу, между шагами 15 с,
+# чтобы по фотографии экрана было видно, после какого именно USB ожил.
+usb_doctor() {
+    usb_report
+
+    # шаг 1: перепривязка UDC. musb_pullup() пишет MUSB_POWER_SOFTCONN только
+    # если USB уже включён (musb->power = 1 внутри musb_start()), а бинд может
+    # случиться раньше включения питания — тогда D+ (pull-up) не выставляется
+    # до следующего переподключения кабеля.
+    sleep 5
+    msg "step 1: rebinding UDC (SOFTCONN needs USB powered)"
+    udc_write "" 5 || msg "  step 1: unbind failed/timeout (continue)"
+    sleep 1
+    if udc_write "${UDC_NAME:-$(udc_name)}" 10; then
+        msg "  step 1: OK, bound=[$(rd "$GADGET/UDC")] ttyGS0=$(have /dev/ttyGS0)"
+        # unbind уничтожил netdev, bind создал его заново — down и без адреса.
+        # Без повторного net_up хост видит интерфейс, но получает
+        # "NETDEV WATCHDOG: transmit queue 0 timed out" (кадры в никуда).
+        sleep 1
+        net_up
+    else
+        msg "  step 1: ERROR, rebind failed"
+    fi
+
+    # шаг 2: принудительно перевести MUIC COM1/COM2 в USB (muic_core_handle_attach
+    # ATTACHED_DEV_USB_MUIC) — то же, что Android делает через /sys/class/sec/switch.
+    # Сначала 0 (detach -> COM в OPEN), потом 1 (attach -> COMN1SW=USB): при уже
+    # выставленном ATTACHED_DEV_USB_MUIC muic_core_attach_usb() выходит по
+    # «duplicated» и переключение не выполняется.
+    sleep 15
+    if [ -w /sys/class/sec/switch/usb_en ]; then
+        msg "step 2: MUIC usb_en 0 -> 1 (COM -> AP); was: $(rd /sys/class/sec/switch/usb_en)"
+        echo 0 > /sys/class/sec/switch/usb_en 2>/dev/null
+        sleep 1
+        if echo 1 > /sys/class/sec/switch/usb_en 2>/dev/null; then
+            msg "  step 2: OK, att=[$(rd /sys/class/sec/switch/attached_dev)] st=[$(rd /sys/class/sec/switch/usb_state)]"
+        else
+            msg "  step 2: ERROR writing usb_en"
+        fi
+    else
+        msg "step 2: /sys/class/sec/switch/usb_en missing - MUIC not up"
+    fi
+    sleep 5
+    usb_report
+}
+
+# «Живой» признак: если отчёт не печатается (застрял бинд, молчит kmsg),
+# строка hb с растущим up= всё равно покажет, что init жив, а по её отсутствию
+# видно, что печать встала раньше.
+heartbeat() {
+    local n=0
+    while true; do
+        n=$((n + 1))
+        msg "hb=$n up=$(up_secs)s udc=[$(udc_name)]"
+        sleep 10
+    done
+}
+
+status_report() {
+    while true; do
+        usb_report
+        sleep 20
+    done
+}
+
+stage 1 "USB gadget: starting (configfs + UDC bind next)"
+msg "USB gadget..."
+# Приглушаем экран ДО подъёма гаджета (и только в отладочном режиме: в рабочей
+# загрузке сообщения ядра должны идти на экран как обычно). Причина: бинд UDC
+# может застрять в ядре, и тогда до кода после setup_gadget дело не дойдёт —
+# на v12 так и было: alive печатался до t=141 c, а отчёта не появилось ни разу.
+[ "$DEBUG" -gt 0 ] && quiet_screen
+stage 2 "screen quiet: loglevel=3, messages at level 1"
+if setup_gadget; then
+    stage 3 "gadget configured, UDC=[$(rd "$GADGET/UDC")]"
+else
+    stage 3 "gadget setup FAILED (see ERROR line above)"
+fi
+
+if [ "$DEBUG" -gt 0 ]; then
+    msg "a41.debug: going to debug shell (rootfs not mounted)"
+    quiet_screen          # no-op: уже приглушено выше (страховка от смены порядка)
+    heartbeat &           # первым: печатается каждые 10 с, видно «жив ли init»
+    # Отчёт поднимаем ДО usb_doctor: если какой-то шаг доктора застрянет в ядре,
+    # блок с состоянием USB всё равно продолжит печататься каждые 20 с.
+    status_report &
+    stage 4 "reports started, usb_doctor next"
+    usb_doctor
+    stage 5 "v$INIT_V usb_doctor done: ttyGS0=$(have /dev/ttyGS0) net=$(net_name)"
+    console_shell
+    # Не упираемся в шелл: иначе про rootfs в отладочном образе не узнать
+    # ничего. Идём дальше до монтирования rootfs и останавливаемся там —
+    # switch_root в a41.debug не делается (см. блок ниже), иначе консоль на
+    # ttyGS0 теряется вместе с фоновым шеллом.
+    mark "16 debug: shell up, going to rootfs (switch_root skipped)"
+    msg "a41.debug: console shell in background, continuing to rootfs"
+fi
+
+# ---------------------------------------------------------------------------
+# rootfs
+# ---------------------------------------------------------------------------
+mark "20 rootfs: look for $ROOTDEV"
+msg "looking for rootfs on $ROOTDEV"
+ROOTPART="$ROOTDEV"
+case "$ROOTDEV" in
+    PARTUUID=*) ROOTPART="/dev/disk/by-partuuid/${ROOTDEV#PARTUUID=}" ;;
+esac
+
+tries=0
+while [ $tries -lt 15 ]; do
+    if [ -b "$ROOTPART" ]; then
+        if mount -t "$ROOTFS_TYPE" -o rw,noatime "$ROOTPART" /newroot 2>/dev/null; then
+            mark "21 rootfs ok: $ROOTPART"
+            msg "rootfs mounted: $ROOTPART -> /newroot"
+            break
+        fi
+        msg "mount failed ($tries), waiting..."
+    else
+        msg "no device $ROOTPART ($tries), waiting..."
+    fi
+    tries=$((tries+1))
+    sleep 1
+done
+
+if ! mountpoint -q /newroot; then
+    msg "rootfs not found on $ROOTPART - searching /etc/a41-rootfs marker"
+    ALT=$(find_rootfs_by_marker || true)
+    if [ -n "$ALT" ]; then
+        msg "candidate: $ALT"
+        if mount -t "$ROOTFS_TYPE" -o rw,noatime "$ALT" /newroot 2>/dev/null; then
+            ROOTPART="$ALT"
+        fi
+    fi
+fi
+
+if ! mountpoint -q /newroot; then
+    msg "ERROR: rootfs not found. Debug shell."
+    fill_fb 100
+    beeps 5 120
+    console_shell
+    sh || true
+    idle_forever
+fi
+
+# В отладочном образе switch_root не делаем: цель — увидеть, нашёлся ли раздел и
+# смонтировался ли ext4. Уходить в rootfs из диагностического образа нельзя:
+# там консоль на ttyGS0 может не подняться (ровно так «терялся» USB в v8), а
+# фоновый шелл initramfs при switch_root всё равно убивается.
+if [ "$DEBUG" -gt 0 ]; then
+    mark "24 debug: rootfs mounted, switch_root skipped"
+    msg "a41.debug: rootfs mounted, staying in initramfs (no switch_root)"
+    fill_fb 200
+    beeps 3 300
+    console_shell
+    idle_forever
+fi
+
+# перенести /dev /proc /sys в новый корень
+mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
+mount --move /dev  /newroot/dev  2>/dev/null || true
+mount --move /proc /newroot/proc 2>/dev/null || true
+mount --move /sys  /newroot/sys  2>/dev/null || true
+mount --move /run  /newroot/run  2>/dev/null || true
+
+mark "22 switch_root -> $ROOTPART"
+msg "switch_root -> $ROOTPART"
+fill_fb 300
+beeps 2 400
+exec switch_root /newroot /sbin/init
+mark "23 switch_root FAILED ($ROOTPART)"
+msg "ERROR: switch_root failed ($ROOTPART)"
+fill_fb 100
+beeps 1 2000
+idle_forever

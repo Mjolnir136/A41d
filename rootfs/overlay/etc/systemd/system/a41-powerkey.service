@@ -1,0 +1,15 @@
+[Unit]
+Description=A41 power button (PMIC MT6358 pwrkey -> mtk-kpd KEY_POWER) -> poweroff
+After=local-fs.target
+# В этой системе нет systemd-logind, поэтому HandlePowerKey отработать не может;
+# кнопку Power обрабатывает этот демон.
+DefaultDependencies=no
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/perl /usr/local/bin/a41-powerkey.pl
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

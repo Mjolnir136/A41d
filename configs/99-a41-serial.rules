@@ -1,0 +1,16 @@
+# Доступ к USB-консоли телефона (CDC ACM) без sudo.
+#
+# По умолчанию узел создаётся как root:dialout 660, и любой запуск требует sudo.
+# Здесь он отдаётся группе users — тогда консоль доступна обычному пользователю
+# (и скриптам scripts/serial-log.sh, serial-cmd.sh) без пароля.
+#
+# Установка:
+#   sudo cp configs/99-a41-serial.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=tty
+# Проверка:
+#   ls -l /dev/ttyACM0        # ожидается: crw-rw---- root users
+#
+# Уже подключённое устройство udev не пересоздаст — для текущего узла достаточно:
+#   sudo chgrp users /dev/ttyACM0
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", ACTION=="add", GROUP="users", MODE="0660"

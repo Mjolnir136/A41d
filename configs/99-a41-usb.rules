@@ -1,0 +1,28 @@
+# Galaxy A41 (SM-A415F) — доступ к USB-устройствам без sudo.
+# Установка:
+#   sudo cp configs/99-a41-usb.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=usb --action=change
+# Пакет heimdall-flash ставит 60-heimdall-flash.rules только с TAG+="uaccess",
+# этого недостаточно (ACL выдаётся лишь активной локальной сессии): нужен MODE.
+
+# Samsung Download Mode (Loke/Odin) — heimdall. 685d подтверждён на A415F.
+SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", ATTR{idProduct}=="685d", MODE="0666", GROUP="plugdev"
+# Другие PID download mode на новых прошивках Samsung.
+SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", ATTR{idProduct}=="6860", MODE="0666", GROUP="plugdev"
+SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", ATTR{idProduct}=="685e", MODE="0666", GROUP="plugdev"
+
+# MediaTek preloader / BROM — mtkclient (пригодится для дампов и восстановления).
+SUBSYSTEM=="usb", ATTR{idVendor}=="0e8d", MODE="0666", GROUP="plugdev"
+
+# CDC-ACM от legacy g_serial: ядро само поднимает ttyGS0 (консоль ядра по USB),
+# когда init ещё не работает. Без правила порт доступен только root:dialout.
+SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", MODE="0666", GROUP="plugdev", TAG+="uaccess"
+
+# Гаджет из initramfs (configfs, idVendor 1d6b = Linux Foundation): консоль
+# ACM + RNDIS. PID 0104 — "Multifunction Composite Gadget"; именно он появляется
+# в lsusb, когда initramfs отработал, поэтому правила выше по 04e8:* его не
+# ловят. MODE на usb-устройство нужен для USBDEVFS_RESET без root
+# (usb-console-reset.sh --reset).
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d6b", ATTR{idProduct}=="0104", MODE="0666", GROUP="plugdev"
+SUBSYSTEM=="net", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", MODE="0660", GROUP="plugdev"
