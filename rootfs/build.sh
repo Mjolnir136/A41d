@@ -109,6 +109,17 @@ systemctl set-default multi-user.target
 systemctl mask wpa_supplicant.service
 # каталог под профиль Wi-Fi (сам профиль в образ не входит — настраивается на устройстве)
 install -d -m 755 /etc/wpa_supplicant
+# Ресурс eMMC (docs/11-storage.md): никаких ежедневных фоновых задач, которые
+# пишут на флеш. Обновления и бэкапы делаем вручную, когда это нужно.
+systemctl mask apt-daily.timer apt-daily-upgrade.timer \
+    dpkg-db-backup.timer e2scrub_all.timer
+# Журнал — только volatile (см. overlay journald.conf.d). Постоянный каталог
+# журнала и установочные логи в образ не тащим.
+rm -rf /var/log/journal
+rm -f /var/log/bootstrap.log /var/log/dpkg.log /var/log/alternatives.log \
+      /var/log/apt/*.log /var/log/apt/*.xz
+install -d -m 755 /var/log /var/log/apt
+install -d -m 1777 /tmp /var/tmp
 
 # Не вшиваем в образ секреты и идентификаторы сборки: SSH host-ключи и
 # machine-id должны генерироваться на устройстве при первом старте
@@ -159,6 +170,32 @@ if [ "$(readlink -f /etc/systemd/system/wpa_supplicant.service 2>/dev/null)" = "
     echo "  ok: wpa_supplicant.service замаскирован"
 else
     echo "  НЕ ЗАМАСКИРОВАН: wpa_supplicant.service"; rc=1
+fi
+# Ресурс eMMC (docs/11-storage.md)
+if grep -q '^Storage=volatile' /etc/systemd/journald.conf.d/10-a41-volatile.conf 2>/dev/null \
+   && [ ! -d /var/log/journal ]; then
+    echo "  ok: journald volatile, /var/log/journal отсутствует"
+else
+    echo "  НЕ НАСТРОЕН/НЕ ОЧИЩЕН: volatile-журнал (/var/log/journal)"; rc=1
+fi
+for u in apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer; do
+    if [ "$(readlink -f "/etc/systemd/system/$u" 2>/dev/null)" = "/dev/null" ]; then
+        echo "  ok: $u замаскирован"
+    else
+        echo "  НЕ ЗАМАСКИРОВАН: $u"; rc=1
+    fi
+done
+if grep -q '^/dev/mmcblk0p52[[:space:]]*/[[:space:]]*ext4.*lazytime,commit=60' /etc/fstab \
+   && grep -q '^tmpfs[[:space:]]*/tmp[[:space:]]' /etc/fstab \
+   && grep -q '^tmpfs[[:space:]]*/var/tmp[[:space:]]' /etc/fstab; then
+    echo "  ok: fstab (lazytime,commit=60 + tmpfs /tmp,/var/tmp)"
+else
+    echo "  НЕВЕРНЫЙ fstab (ожидаются lazytime,commit=60 и tmpfs /tmp,/var/tmp)"; rc=1
+fi
+if grep -q '^driftfile[[:space:]]*/run/chrony/' /etc/chrony/chrony.conf 2>/dev/null; then
+    echo "  ok: chrony driftfile в /run"
+else
+    echo "  НЕ ПЕРЕНЕСЁН: chrony driftfile"; rc=1
 fi
 if [ "${WITH_FIRMWARE:-1}" = "0" ]; then
     if [ -z "$(ls -A /lib/firmware 2>/dev/null)" ]; then

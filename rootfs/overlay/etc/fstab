@@ -1,2 +1,7 @@
-# a41 rootfs: корень на userdata (mmcblk0p52), ext4
-/dev/mmcblk0p52  /          ext4  rw,noatime,errors=remount-ro  0 1
+# a41 rootfs: корень на userdata (mmcblk0p52), ext4.
+# lazytime — реже фиксировать метаданные, commit=60 — реже коммитить журнал
+# (ресурс eMMC, см. docs/11-storage.md); data=ordered/барьеры оставлены.
+/dev/mmcblk0p52  /          ext4  rw,noatime,lazytime,commit=60,errors=remount-ro  0 1
+# Временные каталоги — в RAM, чтобы не писать мелочь на eMMC.
+tmpfs            /tmp       tmpfs rw,nosuid,nodev,noatime,size=256M  0 0
+tmpfs            /var/tmp   tmpfs rw,nosuid,nodev,noatime,size=128M  0 0

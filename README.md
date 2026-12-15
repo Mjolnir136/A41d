@@ -37,6 +37,11 @@ initramfs и rootfs на разделе `userdata` (~50 ГБ).
   (`a41-powerkey.pl`: удержание 2 с → `poweroff`) и UPS-демоном батареи
   (`a41-upsd`: окно 50–60 % с float без trickle, лимиты тока, температурный
   стоп и `poweroff` при перегреве/низком заряде; см. `docs/07-power.md`).
+- **Бережём eMMC.** Корень смонтирован с `lazytime,commit=60`, `/tmp` и
+  `/var/tmp` — в tmpfs, журнал systemd только в RAM (`Storage=volatile`),
+  замаскированы ежедневные `apt-daily`/`apt-daily-upgrade`/`dpkg-db-backup`/
+  `e2scrub_all`, `driftfile` chrony — в `/run`; swap и zram не используются
+  (см. `docs/11-storage.md`).
 - **USB-хост и Ethernet.** При подключении USB-C-хаба порт автоматически уходит
   в `host/source`; проверено с Lemorele TC46 + Realtek RTL8153 (`0bda:8153`,
   `r8152`): DHCP, интернет, SSH одновременно по Ethernet и Wi-Fi (Wi-Fi —
@@ -54,7 +59,8 @@ DHCP), USB-хост с Ethernet, зарядка через PD-порт USB-ха�
 (RNDIS), кнопка Power, экранный лог, корень ~50 ГБ после `resize2fs`,
 Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgroup),
 UPS-режим батареи (окно 50–60 %, float `CHARGING_OFF`, лимиты входа/fcc,
-температурный стоп).
+температурный стоп), настройки ресурса eMMC (volatile-журнал, tmpfs для
+`/tmp` и `/var/tmp`, `lazytime,commit=60`, маски фоновых таймеров).
 
 
 ### Ограничения
@@ -78,7 +84,9 @@ UPS-режим батареи (окно 50–60 %, float `CHARGING_OFF`, лим�
 - Docker проверен на телефоне (`docker.io` 20.10.24, `containerd` 1.6.20,
   `runc` 1.1.5) с cgroup v1 через `systemd.unified_cgroup_hierarchy=0` в
   cmdline `boot.img`; в публичный `rootfs.img` пакет `docker.io` не входит —
-  установка описана в `docs/10-docker.md`. Swap нет.
+  установка описана в `docs/10-docker.md`. Swap и zram не используются; журнал
+  systemd хранится только в RAM и не переживает перезагрузку — см.
+  `docs/11-storage.md`.
 - `systemctl reload systemd-networkd` не работает (нет системного D-Bus) —
   используйте `systemctl restart systemd-networkd`.
 - Выключение с подключённым USB-кабелем может привести к повторному старту
@@ -162,7 +170,8 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
-`docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`
+`docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`,
+`docs/11-storage.md`
 (на русском).
 
 ## English
@@ -201,6 +210,11 @@ initramfs, and a rootfs on the `userdata` partition (~50 GB).
   `poweroff`), and a battery UPS daemon (`a41-upsd`: 50–60 % float window,
   current limits, temperature cutoff, and `poweroff` on overheat/low battery;
   see `docs/07-power.md`).
+- **eMMC longevity.** Root is mounted with `lazytime,commit=60`, `/tmp` and
+  `/var/tmp` are tmpfs, the systemd journal is RAM-only (`Storage=volatile`),
+  the daily `apt-daily`/`apt-daily-upgrade`/`dpkg-db-backup`/`e2scrub_all`
+  timers are masked, and chrony's `driftfile` lives in `/run`; swap and zram
+  are not used (see `docs/11-storage.md`).
 - **USB host and Ethernet.** When a USB-C hub is attached, the port automatically
   switches to `host/source`; verified with a Lemorele TC46 hub + Realtek RTL8153
   (`0bda:8153`, `r8152`): DHCP, internet, and SSH over both Ethernet and Wi-Fi
@@ -218,8 +232,10 @@ Debian 12 boot, systemd, SSH over USB RNDIS, Wi-Fi (WMT/CONSYS, RF calibration,
 DHCP), USB host with Ethernet, charging via the hub's PD port, return to PC
 (RNDIS), Power button, screen log, ~50 GB root filesystem after `resize2fs`,
 and Docker (`hello-world`, `alpine` with bridge networking, limits and
-device-cgroup), and battery UPS mode (50–60 % window, `CHARGING_OFF` float,
-input/fcc limits, temperature cutoff).
+device-cgroup), battery UPS mode (50–60 % window, `CHARGING_OFF` float,
+input/fcc limits, temperature cutoff), and eMMC longevity settings (volatile
+journal, tmpfs `/tmp` and `/var/tmp`, `lazytime,commit=60`, masked background
+timers).
 
 
 ### Limitations
@@ -243,7 +259,8 @@ input/fcc limits, temperature cutoff).
 - Docker is tested on the phone (`docker.io` 20.10.24, `containerd` 1.6.20,
   `runc` 1.1.5) with cgroup v1 via `systemd.unified_cgroup_hierarchy=0` in the
   `boot.img` cmdline; `docker.io` is not included in the public `rootfs.img` —
-  see `docs/10-docker.md` for installation. No swap.
+  see `docs/10-docker.md` for installation. No swap or zram; the systemd journal
+  is volatile (RAM only, lost on reboot) — see `docs/11-storage.md`.
 - `systemctl reload systemd-networkd` does not work (no system D-Bus); use
   `systemctl restart systemd-networkd`.
 - Powering off with a USB cable attached may reboot because of VBUS/bootloader
@@ -327,4 +344,5 @@ described in `docs/09-release.md` (Russian).
 
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
-`docs/08-usb-host-net.md`, `docs/09-release.md` (in Russian).
+`docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`,
+`docs/11-storage.md` (in Russian).

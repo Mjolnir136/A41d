@@ -30,7 +30,9 @@
 
 | Файл | Что делает |
 |---|---|
-| `etc/fstab` | `/dev/mmcblk0p52 / ext4 rw,noatime,errors=remount-ro` |
+| `etc/fstab` | `/dev/mmcblk0p52 / ext4 rw,noatime,lazytime,commit=60,errors=remount-ro`; `tmpfs` для `/tmp` (256 МБ) и `/var/tmp` (128 МБ) — ресурс eMMC, см. `docs/11-storage.md` |
+| `etc/systemd/journald.conf.d/10-a41-volatile.conf` | журнал только в RAM (`Storage=volatile`, лимит 32 МБ), без записи в `/var/log/journal` |
+| `etc/chrony/chrony.conf` | `driftfile` в `/run/chrony` (tmpfs), чтобы не писать на eMMC |
 | `etc/resolv.conf` | статические DNS (`1.1.1.1`, `8.8.8.8`); DHCP-DNS не применяется |
 | `etc/systemd/network/20-lan.network` | DHCP + `RouteMetric=100` для USB-Ethernet (`eth*`/`enx*`/`usb*`) — основной маршрут, Wi-Fi остаётся резервом |
 | `etc/systemd/network/25-usb0.network` | usb-netdev = `172.16.42.2/24`: `[Match] Name=rndis0 usb*` (на этом ядре RNDIS-netdev называется `rndis0`, не `usb0`) |
@@ -203,7 +205,9 @@ nmcli con up a41rndis-any          # активируется автоматич
 
 Скрипт пишет две стадии в `rootfs/_stage1.sh` (хост-контейнер) и `rootfs/_stage2.sh`
 (внутри chroot) — так не приходится экранировать кавычки в `docker run … -lc`.
-В конце печатается проверка: включены ли `ssh`, `a41-firstboot`, `serial-getty@ttyGS0`.
+В конце печатается проверка: включены ли `ssh`, `a41-firstboot`, `serial-getty@ttyGS0`,
+а также volatile-журнал, маски фоновых таймеров, `fstab` с `lazytime,commit=60`
+и tmpfs, `driftfile` chrony (см. `docs/11-storage.md`).
 
 Параметры: `MIRROR=` (зеркало Debian), `IMG_SIZE=` (по умолчанию `2G`).
 
@@ -256,7 +260,10 @@ debugfs -R 'ls -l /lib/modules' out/rootfs.img             # пусто: мод�
 - Профиль Wi-Fi-сети (SSID/PSK) в образ не входит и настраивается после
   прошивки: `a41-wifi-setup.sh "<SSID>" "<пароль>"` (см. `docs/06-wifi.md`).
 - `/etc/resolv.conf` статический (`1.1.1.1`, `8.8.8.8`), DHCP-DNS не применяется.
-- Swap отсутствует: 4 ГБ RAM, для домашних задач хватает; при нужде — `zram`.
+- Swap отсутствует, `zram` не используется: 4 ГБ RAM хватает, а подкачка на
+  eMMC расходовала бы ресурс флеша. Записи на eMMC сокращены настройками из
+  `docs/11-storage.md` (volatile-журнал, tmpfs для `/tmp` и `/var/tmp`,
+  `lazytime,commit=60`, замаскированные `apt-daily`/`dpkg-db-backup`/`e2scrub`).
 - `rootfs.img` на 2 ГБ: полноценный `apt upgrade` до первого `resize2fs` может не влезть,
   поэтому расширение раздела — первое, что делает система при старте.
 - `docker.io` в публичный `rootfs.img` не входит (образ минимальный); на
