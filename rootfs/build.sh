@@ -101,7 +101,7 @@ set -e
 ln -sf /usr/share/zoneinfo/Europe/Moscow /etc/localtime
 echo a41 > /etc/hostname
 grep -q '127.0.1.1 a41' /etc/hosts || echo '127.0.1.1 a41' >> /etc/hosts
-systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@ttyGS0.service a41-wifi.service a41-wmt-launcher.service a41-upsd.service
+systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@ttyGS0.service a41-wifi.service a41-wmt-launcher.service a41-upsd.service a41-screen.service a41-screeninfo.service
 systemctl set-default multi-user.target
 # wpa_supplicant.service из пакета — Type=dbus; dbus в минимальном образе нет,
 # поэтому сервис падает. Wi-Fi поднимает a41-wifi.service напрямую
@@ -113,6 +113,11 @@ install -d -m 755 /etc/wpa_supplicant
 # пишут на флеш. Обновления и бэкапы делаем вручную, когда это нужно.
 systemctl mask apt-daily.timer apt-daily-upgrade.timer \
     dpkg-db-backup.timer e2scrub_all.timer
+# systemd-backlight сохраняет actual_brightness (сырое значение таблицы панели,
+# напр. 319 = HBM-буст) и при загрузке пишет его в brightness — экран загорается
+# на ~87%. Яркость выставляет a41-screen.service (DIM=64 ≈ 25%), штатный сервис
+# маскируем (docs/07-power.md, раздел про экран).
+systemctl mask systemd-backlight@.service
 # Журнал — только volatile (см. overlay journald.conf.d). Постоянный каталог
 # журнала и установочные логи в образ не тащим.
 rm -rf /var/log/journal
@@ -140,10 +145,12 @@ for u in /etc/systemd/system/multi-user.target.wants/ssh.service \
          /etc/systemd/system/multi-user.target.wants/a41-wifi.service \
          /etc/systemd/system/multi-user.target.wants/a41-wmt-launcher.service \
          /etc/systemd/system/multi-user.target.wants/a41-upsd.service \
+         /etc/systemd/system/multi-user.target.wants/a41-screen.service \
+         /etc/systemd/system/multi-user.target.wants/a41-screeninfo.service \
          /etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service ; do
     if [ -L "$u" ] ; then echo "  ok: $u" ; else echo "  НЕ ВКЛЮЧЁН: $u" ; rc=1 ; fi
 done
-for f in /usr/local/sbin/a41-firstboot.sh /usr/local/sbin/a41-wifi-up.sh /usr/local/sbin/a41-wifi-setup.sh /usr/local/bin/a41-upsd ; do
+for f in /usr/local/sbin/a41-firstboot.sh /usr/local/sbin/a41-wifi-up.sh /usr/local/sbin/a41-wifi-setup.sh /usr/local/sbin/a41-screen.sh /usr/local/bin/a41-upsd /usr/local/bin/a41-screeninfo.pl ; do
     if [ -x "$f" ] ; then echo "  ok: $f (+x)" ; else echo "  НЕ ИСПОЛНЯЕМ: $f" ; rc=1 ; fi
 done
 [ -e /etc/a41-upsd.conf ] && echo "  ok: /etc/a41-upsd.conf" || { echo "  НЕТ /etc/a41-upsd.conf"; rc=1; }
@@ -165,6 +172,13 @@ if [ -d /lib/firmware ]; then
     echo "  ok: /lib/firmware"
 else
     echo "  НЕТ КАТАЛОГА: /lib/firmware"; rc=1
+fi
+# Кнопку Power обрабатывает a41-powerkey.service; systemd-logind не должен
+# выключать телефон своим HandlePowerKey=poweroff (docs/07-power.md).
+if grep -q '^HandlePowerKey=ignore' /etc/systemd/logind.conf.d/10-a41-powerkey.conf 2>/dev/null; then
+    echo "  ok: systemd-logind игнорирует Power (кнопку ведёт a41-powerkey)"
+else
+    echo "  НЕ НАСТРОЕН: /etc/systemd/logind.conf.d/10-a41-powerkey.conf"; rc=1
 fi
 if [ "$(readlink -f /etc/systemd/system/wpa_supplicant.service 2>/dev/null)" = "/dev/null" ]; then
     echo "  ok: wpa_supplicant.service замаскирован"

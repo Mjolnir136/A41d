@@ -5,8 +5,9 @@
 # Power по IRQ pwrkey → pmic_irq.c:key_int_handler() → kpd_pwrkey_pmic_handler()
 # → evdev-код 116 (подробности в docs/07-power.md).
 #
-# Логика — только по УДЕРЖАНИЮ:
-#   * короткое нажатие (< --hold секунд) — ничего не делает;
+# Логика — по УДЕРЖАНИЮ и короткому нажатию:
+#   * короткое нажатие (< --hold секунд) — включить/выключить экран
+#     (/usr/local/sbin/a41-screen.sh toggle: fb0/blank 0/4, docs/07-power.md);
 #   * удержание >= --hold секунд — мягкое выключение: systemctl poweroff.
 # Клавиша опрашивается по событиям value=1 (нажатие) / value=0 (отпускание),
 # value=2 (автоповтор) игнорируется. Если событие отпускания потерялось,
@@ -37,11 +38,13 @@ my $dry      = 0;
 my $verbose  = 0;
 my $action   = '';
 my $hold     = 2.0;            # порог удержания, секунды
+my $screen_cmd = '/usr/local/sbin/a41-screen.sh';   # короткое нажатие: toggle экрана
 
 while (my $a = shift @ARGV) {
     if    ($a eq '--code')    { push @codes, shift @ARGV; }
     elsif ($a eq '--dev')     { $want_dev = shift @ARGV; }
     elsif ($a eq '--action')  { $action = shift @ARGV; }
+    elsif ($a eq '--screen-cmd') { $screen_cmd = shift @ARGV; }
     elsif ($a eq '--hold')    { $hold = shift @ARGV; }
     elsif ($a eq '--dry-run') { $dry = 1; $verbose = 1; }
     elsif ($a eq '--verbose') { $verbose = 1; }
@@ -87,6 +90,16 @@ sub do_poweroff {
     logmsg("выполняю: $cmd");
     system($cmd);
     logmsg('команда завершена, код ' . ($? >> 8));
+}
+
+sub toggle_screen {
+    unless (-x $screen_cmd) {
+        logmsg("переключение экрана пропущено: нет $screen_cmd");
+        return;
+    }
+    logmsg("переключаю экран: $screen_cmd toggle");
+    system($screen_cmd, 'toggle');
+    logmsg('экран переключён, код ' . ($? >> 8));
 }
 
 logmsg('старт, коды: ' . join(',', @codes) . ($dry ? ' (dry-run)' : ''));
@@ -141,8 +154,13 @@ while (1) {
                                $name_of{fileno($fh)}, $code, $hold));
             } elsif ($value == 0) {                    # отпускание
                 if (defined $press_at && !$fired) {
-                    logmsg(sprintf('%s: отпущена через %.3f с — короче %.1f с, ничего не делаю',
+                    logmsg(sprintf('%s: отпущена через %.3f с — короче %.1f с, переключаю экран',
                                    $name_of{fileno($fh)}, time - $press_at, $hold));
+                    if ($dry) {
+                        logmsg('dry-run: экран не переключаю');
+                    } else {
+                        toggle_screen();
+                    }
                 } elsif ($verbose) {
                     logmsg(sprintf('%s: KEY_POWER отпущена (code=%d)', $name_of{fileno($fh)}, $code));
                 }

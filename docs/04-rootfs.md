@@ -41,12 +41,14 @@
 | `etc/systemd/system/a41-firstboot.service` | one-shot на первый старт |
 | `usr/local/sbin/a41-firstboot.sh` | `resize2fs` + пароль root + `ssh-keygen -A` |
 | `etc/a41-rootfs` | маркер: по нему initramfs находит раздел с rootfs |
-| `usr/local/bin/a41-powerkey.pl` | демон кнопки Power: evdev `KEY_POWER` → `systemctl poweroff` (см. `docs/07-power.md`) |
+| `usr/local/bin/a41-powerkey.pl` | демон кнопки Power: evdev `KEY_POWER` → короткое нажатие переключает экран (`a41-screen.sh toggle`), удержание → `systemctl poweroff` (см. `docs/07-power.md`) |
+| `usr/local/sbin/a41-screen.sh` + `etc/systemd/system/a41-screen.service` (включён в `multi-user.target.wants/`) | экран: `on`/`off`/`toggle` через `fb0/blank` (0/4) и яркость `DIM=64` (~25%); на загрузке ставит яркость и гасит дисплей (OLED не жжётся логом; см. `docs/07-power.md`) |
 | `usr/local/bin/a41-wmt-launcher.pl` + `etc/systemd/system/a41-wmt-launcher.service` | userspace-лаунчер WMT/CONSYS (ROM/MCU-патчи, STP/BTIF) |
 | `usr/local/sbin/a41-wifi-up.sh` + `etc/systemd/system/a41-wifi.service` | power-on `wlan0`, RF-калибровка, `wpa_supplicant` при наличии профиля сети |
 | `usr/local/sbin/a41-wifi-setup.sh` | настройка Wi-Fi-профиля на устройстве после прошивки |
 | `etc/systemd/system/a41-powerkey.service` + `.../multi-user.target.wants/` | unit демона, включён в `multi-user.target` |
 | `usr/local/bin/a41-upsd` + `etc/a41-upsd.conf` + `etc/systemd/system/a41-upsd.service` (включён в `multi-user.target.wants/`) | UPS-демон батареи: температурный стоп/аварийный `poweroff` при перегреве и низком заряде на батарее (см. `docs/07-power.md`) |
+| `usr/local/bin/a41-screeninfo.pl` + `etc/systemd/system/a41-screeninfo.service` (включён в `multi-user.target.wants/`) | строки состояния на экран через `/dev/kmsg` уровнем `<2>`: сеть/IP (`a41: net wlan0 up 192.168.1.57`) и батарея (`a41: bat 93% Not charging 26.9C`) раз в 300 с и при смене режима (см. `docs/07-power.md`, `docs/02-kernel.md`) |
 
 ## Вход в систему
 

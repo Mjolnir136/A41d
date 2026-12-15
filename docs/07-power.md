@@ -1,16 +1,24 @@
 # Кнопка Power на A41: рабочая цепочка PMIC MT6358 → evdev → poweroff
 
-Дата: 2026-12-12 (обновлено 2026-12-13). Проверено на живом устройстве (Debian 12,
+Дата: 2026-12-12 (обновлено 2026-12-15). Проверено на живом устройстве (Debian 12,
 ядро 4.14.186 #55, `a41`).
 
 ## Итог
 
 Кнопка Power доходит до userspace на штатном коде ядра: `pmic_irq` запрашивает
 IRQ `pwrkey`, `kpd` их обрабатывает и отдаёт в evdev код `116` (`KEY_POWER`).
-Не хватало userspace: в этой системе **нет `systemd-logind`**, поэтому
-`HandlePowerKey=` из `logind.conf` некому исполнить. Эту роль играет
-`/usr/local/bin/a41-powerkey.pl` (unit `a41-powerkey.service`): он слушает evdev
-и по **удержанию** `KEY_POWER` (по умолчанию 2 с) вызывает `systemctl poweroff`.
+Userspace-обработчик — `/usr/local/bin/a41-powerkey.pl` (unit
+`a41-powerkey.service`): он слушает evdev и по **удержанию** `KEY_POWER`
+(по умолчанию 2 с) вызывает `systemctl poweroff`, а по **короткому нажатию**
+переключает экран (`a41-screen.sh toggle`, раздел «Короткое нажатие — вкл/выкл
+экрана»).
+
+Важно: штатный `systemd-logind` в образе **присутствует** и тоже слушает
+`mtk-kpd`; его действие по умолчанию `HandlePowerKey=poweroff` выключает
+телефон сразу при нажатии. Поэтому для него установлен drop-in
+`/etc/systemd/logind.conf.d/10-a41-powerkey.conf` с
+`HandlePowerKey=ignore` и `HandlePowerKeyLongPress=ignore` (см. раздел
+«Почему logind выключал телефон»).
 
 Одно исправление в ядре всё же понадобилось — `mt_power_off()` не снимал
 питание, из-за чего любое выключение превращалось в перезагрузку
@@ -28,7 +36,7 @@ IRQ `pwrkey`, `kpd` их обрабатывает и отдаёт в evdev ко�
 | 6 | HAL отдаёт клавишу в evdev-устройство `mtk-kpd` | `drivers/input/keyboard/mediatek/mt6768/hal_kpd.c:189` — `input_report_key(kpd_input_dev, kpd_dts_data.kpd_sw_pwrkey, pressed)` |
 | 7 | Код клавиши берётся из DT: `mediatek,kpd-sw-pwrkey = <116>`; под тем же конфигом `kpd` регистрирует его в `keybit` | `arch/arm64/boot/dts/mediatek/k68v1_64_titan/gpio01_a41.dtsi:534`, `kpd.c:399` |
 | 8 | В `/dev/input/eventN` (`name = mtk-kpd`) появляется `type=1 code=116 value=1`, затем `value=0` | — |
-| 9 | Демон видит `116/1` → `systemctl poweroff` → штатное завершение systemd → `pm_power_off` гасит PWRHOLD у MT6358 | `rootfs/overlay/usr/local/bin/a41-powerkey.pl` |
+| 9 | Демон видит `116/1`; отпускание раньше порога — переключение экрана, удержание — `systemctl poweroff` → штатное завершение systemd → `pm_power_off` гасит PWRHOLD у MT6358 | `rootfs/overlay/usr/local/bin/a41-powerkey.pl` |
 
 Важно: нажатие идёт **не** через матрицу клавиатуры. `kpd` специально обнуляет
 матричный код 8 (`kpd_keymap[8] = 0`, `kpd.c:400`), потому что `kpd-hw-pwrkey = <8>`
@@ -136,12 +144,14 @@ dmesg | grep 'kpd:'
 
 | Файл | Назначение |
 |---|---|
-| `rootfs/overlay/usr/local/bin/a41-powerkey.pl` | слушает evdev-устройства клавиатуры (`mtk-kpd`, `keypad`, `pmic`, `pwrkey`), по `KEY_POWER` (116) вызывает `systemctl poweroff` |
+| `rootfs/overlay/usr/local/bin/a41-powerkey.pl` | слушает evdev-устройства клавиатуры (`mtk-kpd`, `keypad`, `pmic`, `pwrkey`): короткое нажатие `KEY_POWER` → `a41-screen.sh toggle`, удержание → `systemctl poweroff` |
 | `rootfs/overlay/etc/systemd/system/a41-powerkey.service` | `Type=simple`, `Restart=always`, `DefaultDependencies=no` |
 | `rootfs/overlay/etc/systemd/system/multi-user.target.wants/a41-powerkey.service` | symlink → сервис включён из коробки |
+| `rootfs/overlay/etc/systemd/logind.conf.d/10-a41-powerkey.conf` | `HandlePowerKey=ignore`, `HandlePowerKeyLongPress=ignore` — `systemd-logind` не перехватывает кнопку |
 
 Опции демона: `--code N` (доп. код клавиши), `--dev event2|mtk-kpd` (ограничить
-устройство), `--action 'команда'`, `--dry-run`, `--verbose`.
+устройство), `--action 'команда'`, `--screen-cmd /путь` (скрипт экрана, по
+умолчанию `/usr/local/sbin/a41-screen.sh`), `--dry-run`, `--verbose`.
 
 Ручная установка на живой системе (если оверлей ещё не в образе):
 
@@ -153,6 +163,127 @@ systemctl daemon-reload && systemctl enable --now a41-powerkey
 systemctl status a41-powerkey --no-pager
 journalctl -u a41-powerkey -b --no-pager | tail
 ```
+
+## Короткое нажатие — вкл/выкл экрана (добавлено 2026-12-15)
+
+Логика демона `a41-powerkey.pl`:
+
+| Действие | Что происходит |
+|---|---|
+| короткое нажатие (отпускание раньше `--hold`, по умолчанию 2 с) | `/usr/local/sbin/a41-screen.sh toggle` — экран включается/выключается |
+| удержание ≥ `--hold` | `systemctl poweroff` (как и раньше) |
+
+Дисплей гасится штатным `fb_blank` через sysfs:
+
+```sh
+echo 4 > /sys/class/graphics/fb0/blank   # POWERDOWN → mtkfb_blank → mtkfb_early_suspend
+echo 0 > /sys/class/graphics/fb0/blank   # UNBLANK  → mtkfb_blank → mtkfb_late_resume
+```
+
+`mtkfb_blank()` (`drivers/misc/mediatek/video/mt6768/videox/mtkfb.c:267`) на
+`FB_BLANK_POWERDOWN` усыпляет панель (`ea8076` Sleep In + Display Off), на
+`FB_BLANK_UNBLANK` будит её обратно (`ea8076_init` + `displayon`); кадровый
+буфер в RAM сохраняется, поэтому после включения виден тот же кадр. В `dmesg`
+видны обе строки: `mtkfb_blank + blank_mode: 4, POWERDOWN` и
+`mtkfb_blank + blank_mode: 0, UNBLANK`.
+
+Прочитать состояние нельзя: `show_blank()` в этом ядре пропатчен
+(`drivers/video/fbdev/core/fbsysfs.c` — `return 0;`), поэтому состояние хранит
+сам `/usr/local/sbin/a41-screen.sh` в `/run/a41-screen.state` (`on`/`off`;
+tmpfs — после загрузки считается, что экран включён).
+
+Яркость: индекс шкалы панели `0..255` = UI-слайдер (255 = 100%), `256..365` —
+HBM-буст; `actual_brightness` — сырое значение таблицы (≈ индекс × 3.5).
+`a41-screen.sh` выставляет `DIM=64` (≈ 25%, 91 нит) при загрузке и при каждом
+включении экрана.
+
+Почему свой юнит, а не `systemd-backlight`: штатный сервис сохраняет
+`actual_brightness` (напр. `319`) и при загрузке пишет его в `brightness` —
+панель стартует на ~87% (HBM). Поэтому `systemd-backlight@.service`
+замаскирован (`rootfs/build.sh`), сохранённое значение удаляется, а на загрузке
+`a41-screen.service` (oneshot, `After=multi-user.target`) делает
+`a41-screen.sh boot`: яркость `DIM` + гасит экран (`fb0/blank=4`), чтобы
+статические строки лога в `a41_screenlog` не жгли OLED до первого нажатия.
+
+### Почему logind выключал телефон
+
+Симптом: короткое нажатие Power полностью выключает телефон (а не гасит
+экран), следующее нажатие — холодная загрузка. В журнале при этом нет строк
+`a41-powerkey`, зато `systemd-logind` пишет `Watching system buttons on
+/dev/input/event2 (mtk-kpd)`.
+
+Причина: Debian-пакет `systemd` включает `systemd-logind.service`, и он
+слушает `KEY_POWER` параллельно с `a41-powerkey.pl`. По умолчанию
+`HandlePowerKey=poweroff`, причём logind срабатывает **сразу по нажатию**, не
+дожидаясь отпускания — демон не успевает отличить короткий нажим от удержания.
+
+Лечение — drop-in (в оверлее и в образе):
+
+```ini
+# /etc/systemd/logind.conf.d/10-a41-powerkey.conf
+[Login]
+HandlePowerKey=ignore
+HandlePowerKeyLongPress=ignore
+```
+
+Применить на живой системе без разрыва SSH-сессий (logind перечитывает
+конфиг по `SIGHUP`, см. `man 8 systemd-logind.service`):
+
+```sh
+systemctl kill -s HUP systemd-logind
+journalctl -u systemd-logind -b --no-pager | tail   # «Config file reloaded.»
+```
+
+Проверка вручную:
+
+```sh
+/usr/local/sbin/a41-screen.sh state     # on|off
+/usr/local/sbin/a41-screen.sh toggle    # то же, что короткий нажим Power
+journalctl -u a41-powerkey -b --no-pager | tail   # «переключаю экран: ... toggle»
+dmesg | grep mtkfb_blank | tail -2                # blank_mode: 0 / 4
+systemctl is-enabled systemd-backlight@.service   # masked
+grep -E '^HandlePowerKey' /etc/systemd/logind.conf.d/10-a41-powerkey.conf
+```
+
+### Что видно на экране: сеть, IP, батарея (`a41-screeninfo`, добавлено 2026-12-15)
+
+Экран показывает текст консоли ядра (`a41_screenlog`), а живой
+`console_loglevel=3` пропускает на консоль только приоритеты 0..2. Поэтому
+`/usr/local/bin/a41-screeninfo.pl` (юнит `a41-screeninfo.service`) пишет в
+`/dev/kmsg` короткие ASCII-строки уровнем `<2>` (KERN_CRIT) — так же, как
+`msg()` в initramfs:
+
+| Строка | Событие |
+|---|---|
+| `a41: net rndis0 up 172.16.42.2` | линк поднялся (или уже поднят при старте демона) и получен IPv4 |
+| `a41: net wlan0 up no-ip` | линк есть, адреса ещё нет (ассоциация/DHCP) |
+| `a41: net wlan0 ip 192.168.1.57` | адрес появился/сменился позже |
+| `a41: net wlan0 ip none` / `down` / `gone` | адрес снят / линк опустился / интерфейс исчез |
+| `a41: bat 94% Not charging 27.1C` | батарея: заряд, режим, температура — раз в `--bat-interval` (300 с) и сразу при смене режима |
+
+Наблюдаются `wlan0`, `rndis0`, `eth*`, `enx*`, `usb*` (виртуальные MTK-интерфейсы
+`rmnet*`, `ccmni*`, `ifb*`, `p2p0` и т.п. пропускаются). Опции демона:
+`--bat-interval SEC` (0 — только при смене режима), `--poll SEC` (5), `--once`,
+`--dry-run`, `--verbose`.
+
+Почему строки короткие (≤ ~33 симв.) и латиницей: `sl_write()` рисует только
+ASCII `0x20..0x7e` (UTF-8 кириллица отбрасывается) и переносит на 67-м
+символе, а printk добавляет префикс `[ время]  (cpu)[pid:comm]` (~30 символов;
+в юните процесс запускается как `perl script.pl`, поэтому comm = `perl`).
+
+Проверка:
+
+```sh
+systemctl status a41-screeninfo --no-pager | head -5
+journalctl -u a41-screeninfo -b --no-pager | tail   # что отправлено на экран
+dmesg | grep 'a41: ' | tail                          # то же в ядре/консоли
+/usr/local/bin/a41-screeninfo.pl --once --dry-run    # снимок в stdout, без /dev/kmsg
+```
+
+Строки попадают и в консоль `ttyGS0` (она тоже в `console=`), и в журнал.
+Экран по умолчанию погашен (`a41-screen.sh off`), но `a41_screenlog` продолжает
+рисовать кадры (`pk=` растёт), так что после включения кнопкой виден уже
+актуальный текст. Детали драйвера и ограничения формата — `docs/02-kernel.md`.
 
 ## Чего делать НЕ нужно
 

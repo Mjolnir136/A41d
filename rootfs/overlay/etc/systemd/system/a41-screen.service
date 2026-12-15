@@ -1,0 +1,14 @@
+[Unit]
+Description=A41 screen at boot: brightness ~25% and blank display (OLED burn-in guard)
+# После multi-user.target: к этому моменту fb0 и backlight уже на месте, и
+# гасить экран больше никто не должен (systemd-backlight@.service замаскирован —
+# он тянул в brightness сырое actual_brightness, см. docs/07-power.md).
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a41-screen.sh boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

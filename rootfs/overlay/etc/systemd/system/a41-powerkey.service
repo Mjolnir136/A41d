@@ -1,8 +1,9 @@
 [Unit]
 Description=A41 power button (PMIC MT6358 pwrkey -> mtk-kpd KEY_POWER) -> poweroff
 After=local-fs.target
-# В этой системе нет systemd-logind, поэтому HandlePowerKey отработать не может;
-# кнопку Power обрабатывает этот демон.
+# Штатный systemd-logind тоже слушает mtk-kpd; его действие по Power отключено
+# в /etc/systemd/logind.conf.d/10-a41-powerkey.conf (HandlePowerKey=ignore),
+# поэтому кнопку Power обрабатывает этот демон.
 DefaultDependencies=no
 # Останавливаем демон штатно до shutdown.target, чтобы он не оставался
 # процессом, которого добивает systemd-shutdown.

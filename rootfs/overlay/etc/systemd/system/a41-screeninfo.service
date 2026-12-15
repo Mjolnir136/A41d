@@ -1,0 +1,15 @@
+[Unit]
+Description=A41 screen info: network/IP and battery status lines on the OLED (via /dev/kmsg)
+After=local-fs.target
+# Как a41-upsd/a41-powerkey: не оставаться процессом, которого добивает shutdown.
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/perl /usr/local/bin/a41-screeninfo.pl --bat-interval 300
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
