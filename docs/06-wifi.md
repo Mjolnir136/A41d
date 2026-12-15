@@ -376,6 +376,8 @@ dmesg | grep -E 'Calibration end|Backup success|do calibration failed'
 `rootfs/overlay/usr/local/bin/a41-powerkey.pl` + `a41-powerkey.service`: слушает
 `/dev/input/eventN` (mtk-kpd), по короткому нажатию переключает экран
 (`a41-screen.sh toggle`), по удержанию `KEY_POWER` (по умолчанию 2 с) делает
-`systemctl poweroff`. Штатный `systemd-logind` тоже слушает кнопку, поэтому его
-действие отключено drop-in'ом `10-a41-powerkey.conf` (`HandlePowerKey=ignore`,
-подробности — `docs/07-power.md`). Диагностика кодов клавиш — `scripts/input-watch.pl`.
+`systemctl poweroff`. Штатный `systemd-logind` (когда он запущен — в минимальном
+образе без D-Bus юнит пропускается, но появляется вместе с `docker.io`) тоже
+слушает кнопку, поэтому его действие отключено drop-in'ом `10-a41-powerkey.conf`
+(`HandlePowerKey=ignore`, подробности — `docs/07-power.md`). Диагностика кодов
+клавиш — `scripts/input-watch.pl`.

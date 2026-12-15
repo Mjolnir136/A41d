@@ -117,11 +117,12 @@ docker run --rm alpine:3.19 sh -c 'ip -4 addr show eth0; \
 - Rootfs на телефоне после ручной установки содержит `docker.io`; в
   пересобранном с нуля `out/rootfs.img` его нужно ставить заново (см. выше).
 
-## Что запущено на рабочем телефоне (2026-12-15)
+## Рабочая конфигурация Docker (2026-12-15)
 
-После перепрошивки образа Docker поставлен заново по инструкции выше; на нём
-работает FlareSolverr для Telegram-бота TorrentAssistant (репозиторий
-`~/Documents/Torrent`, перенос с Raspberry Pi описан в его `README.md`):
+После прошивки публичного образа Docker по инструкции выше ставится заново
+(в сам образ он не входит); на нём запускается FlareSolverr для Telegram-бота
+TorrentAssistant (репозиторий `~/Documents/Torrent`, перенос с Raspberry Pi
+описан в его `README.md`):
 
 - `/etc/docker/daemon.json` — только лимиты логов (`json-file`, `max-size=10m`,
   `max-file=3`, см. `docs/11-storage.md`); `data-root` оставлен в `/var/lib/docker`

@@ -13,9 +13,13 @@ Userspace-обработчик — `/usr/local/bin/a41-powerkey.pl` (unit
 переключает экран (`a41-screen.sh toggle`, раздел «Короткое нажатие — вкл/выкл
 экрана»).
 
-Важно: штатный `systemd-logind` в образе **присутствует** и тоже слушает
-`mtk-kpd`; его действие по умолчанию `HandlePowerKey=poweroff` выключает
-телефон сразу при нажатии. Поэтому для него установлен drop-in
+Важно: штатный `systemd-logind` в образе **присутствует** (бинарник и юнит
+есть), но в минимальном образе без D-Bus его юнит пропускается по
+`ConditionPathExists=|/lib/systemd/system/dbus.service` /
+`dbus-broker.service`. Как только D-Bus появляется (например, с пакетом
+`docker.io`), logind запускается и тоже слушает `mtk-kpd`; его действие по
+умолчанию `HandlePowerKey=poweroff` выключает телефон сразу при нажатии.
+Поэтому для него заранее установлен drop-in
 `/etc/systemd/logind.conf.d/10-a41-powerkey.conf` с
 `HandlePowerKey=ignore` и `HandlePowerKeyLongPress=ignore` (см. раздел
 «Почему logind выключал телефон»).
@@ -216,6 +220,14 @@ HBM-буст; `actual_brightness` — сырое значение таблицы
 слушает `KEY_POWER` параллельно с `a41-powerkey.pl`. По умолчанию
 `HandlePowerKey=poweroff`, причём logind срабатывает **сразу по нажатию**, не
 дожидаясь отпускания — демон не успевает отличить короткий нажим от удержания.
+
+В чистом минимальном образе `systemd-logind.service` не запускается: в нём нет
+D-Bus, и условие `ConditionPathExists=|/lib/systemd/system/dbus.service` /
+`dbus-broker.service` не выполнено (`systemctl status systemd-logind` →
+`inactive (dead)`, `start condition failed`). Поэтому симптом появляется после
+установки пакетов с D-Bus — на рабочем телефоне это произошло вместе с
+`docker.io`. Drop-in лежит в образе заранее и вступает в силу, как только logind
+стартует.
 
 Лечение — drop-in (в оверлее и в образе):
 
