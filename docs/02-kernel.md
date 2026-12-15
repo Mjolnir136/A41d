@@ -54,6 +54,12 @@ kconfig вообще не показывает NFS/CIFS (символы неви
 `drivers/mfd/mt6358-misc.c` снимает `RG_PWRHOLD` без TMA-последовательности
 (см. `docs/07-power.md`).
 
+Патч A41 UPS (`configs/a41-ups-kernel.patch`, применяется идемпотентно
+`scripts/apply-a41-ups-kernel.sh`): `sec_battery` — окно SOC 50..60 %,
+float `CHARGING_OFF`, лимиты входа/fcc, температурный стоп 45 °C и
+атрибут `batt_charge_disable`; `CONFIG_STORE_MODE=y` в
+`configs/a41-fragment.config` (см. `docs/07-power.md`).
+
 ## Экранный лог ядра: `drivers/misc/a41_screenlog.c`
 
 **Проблема.** На A41 fbcon рисует логотип («пингвины»), но текст `printk` на
@@ -937,6 +943,7 @@ console=yes fb0=yes root=devtmpfs`, строки идут сверху и пер
 ```bash
 ./scripts/build-image.sh          # Docker-образ сборщика (Ubuntu 22.04 + aarch64 GCC 11)
 ./scripts/apply-a31-fixes.sh      # идемпотентные патчи дерева
+./scripts/apply-a41-ups-kernel.sh # патч A41 UPS (sec_battery, см. docs/07-power.md)
 ./scripts/kernel-config.sh        # a41_defconfig + фрагмент → configs/a41-target.config
 ./scripts/kernel-build.sh         # Image.gz + модули → out/
 ./scripts/auto-fix-includes.sh    # при новых ошибках include — авто-поиск -I (+ сборка)

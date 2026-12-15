@@ -1,0 +1,298 @@
+diff --git a/drivers/battery/common/sec_battery.c b/drivers/battery/common/sec_battery.c
+index 0016008f2..93dfe24a3 100755
+--- a/drivers/battery/common/sec_battery.c
++++ b/drivers/battery/common/sec_battery.c
+@@ -1099,11 +1099,21 @@ int sec_bat_set_charging_current(struct sec_battery_info *battery)
+ #endif
+ 		/* Set limited max power when store mode is set and LDU
+ 			Limited max power should be set with over 5% capacity since target could be turned off during boot up */
+-		/* display test requirement : do not decrease fcc in store mode condition */
++		/* A41 UPS: мягкий входной лимит (мВт -> мА по input_voltage) и предел fcc */
+ 		if (!battery->display_test && battery->store_mode && (battery->capacity >= 5)) {
+-			if (get_sec_vote_result(battery->input_vote) > (battery->pdata->store_mode_max_input_power / battery->input_voltage))
++			int ups_input_limit = A41_UPS_INPUT_POWER_MW;
++
++			if (battery->input_voltage > 0)
++				ups_input_limit /= battery->input_voltage;
++			if (ups_input_limit > 0 &&
++			    get_sec_vote_result(battery->input_vote) > ups_input_limit)
+ 				sec_vote(battery->input_vote, VOTER_STORE_MODE, true,
+-					(battery->pdata->store_mode_max_input_power / battery->input_voltage));
++					ups_input_limit);
++			sec_vote(battery->fcc_vote, VOTER_UPS, true,
++				A41_UPS_CHARGE_CURRENT);
++		} else {
++			sec_vote(battery->input_vote, VOTER_STORE_MODE, false, 0);
++			sec_vote(battery->fcc_vote, VOTER_UPS, false, 0);
+ 		}
+ 
+ 		/* Calculate wireless input current under the specific conditions (wpc_sleep_mode, chg_limit)*/
+@@ -3839,6 +3849,16 @@ static void sec_bat_check_full_capacity(struct sec_battery_info *battery)
+ 	}
+ }
+ 
++static bool sec_bat_a41_ups_temp_blocked(struct sec_battery_info *battery)
++{
++	if (battery->temperature >= A41_UPS_TEMP_STOP)
++		battery->ups_temp_block = true;
++	else if (battery->temperature <= A41_UPS_TEMP_RESUME)
++		battery->ups_temp_block = false;
++
++	return battery->ups_temp_block;
++}
++
+ static void sec_bat_monitor_work(struct work_struct *work)
+ {
+ 	struct sec_battery_info *battery =
+@@ -4073,9 +4093,6 @@ static void sec_bat_monitor_work(struct work_struct *work)
+ #endif
+ #if defined(CONFIG_SEC_FACTORY)
+ 	if (!is_nocharge_type(battery->cable_type)) {
+-#else
+-	if (!is_nocharge_type(battery->cable_type) && battery->store_mode) {
+-#endif
+ 		pr_info("%s: @battery->capacity = (%d), battery->status= (%d), battery->store_mode=(%d)\n",
+ 			 __func__, battery->capacity, battery->status, battery->store_mode);
+ #if IS_ENABLED(CONFIG_USB_FACTORY_MODE)
+@@ -4104,6 +4121,64 @@ static void sec_bat_monitor_work(struct work_struct *work)
+ 			sec_vote(battery->chgen_vote, VOTER_STORE_MODE, false, 0);
+ 		}
+ 	}
++#else
++	if (!is_nocharge_type(battery->cable_type)) {
++		bool ups_block = sec_bat_a41_ups_temp_blocked(battery) ||
++			battery->charge_disable;
++
++		pr_info("%s: @battery->capacity = (%d), status=(%d), store_mode=(%d), ups_hold=(%d), ups_block=(%d)\n",
++			__func__, battery->capacity, battery->status,
++			battery->store_mode, battery->ups_hold, ups_block);
++#if IS_ENABLED(CONFIG_USB_FACTORY_MODE)
++		pr_info("%s: @battery->batt_f_mode: %s\n", __func__,
++					BOOT_MODE_STRING[battery->batt_f_mode]);
++#endif
++		if (ups_block) {
++			/* A41 UPS: перегрев/холод/запрос демона — зарядка запрещена,
++			   но VBUS остаётся (CHARGING_OFF), система не садится на АКБ. */
++			sec_bat_set_charging_status(battery,
++				POWER_SUPPLY_STATUS_NOT_CHARGING);
++			/* Сначала поднимаем запрет (CHARGING_OFF), потом снимаем store
++			   vote — иначе между голосами возможен импульс Charging-On. */
++			sec_vote(battery->chgen_vote, VOTER_UPS, true,
++				SEC_BAT_CHG_MODE_CHARGING_OFF);
++			sec_vote(battery->chgen_vote, VOTER_STORE_MODE, false, 0);
++		} else if (battery->store_mode) {
++			if (battery->capacity >= A41_UPS_SOC_MAX)
++				battery->ups_hold = true;
++			else if (battery->capacity <= A41_UPS_SOC_MIN)
++				battery->ups_hold = false;
++
++			if (battery->ups_hold) {
++				/* >60 %: разряд системной нагрузкой до 60 % (BUCK_OFF);
++				   на 60 % и ниже (до 50 %) — float от VBUS (CHARGING_OFF). */
++				int chg_mode = battery->capacity > A41_UPS_SOC_MAX ?
++					SEC_BAT_CHG_MODE_BUCK_OFF :
++					SEC_BAT_CHG_MODE_CHARGING_OFF;
++
++				if (factory_mode)
++					chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
++				sec_bat_set_charging_status(battery,
++					POWER_SUPPLY_STATUS_DISCHARGING);
++				/* Сначала store vote, потом снимаем UPS vote — без Charging-On. */
++				sec_vote(battery->chgen_vote,
++					VOTER_STORE_MODE, true, chg_mode);
++				sec_vote(battery->chgen_vote, VOTER_UPS, false, 0);
++			} else {
++				sec_vote(battery->chgen_vote, VOTER_UPS, false, 0);
++				sec_vote(battery->chgen_vote, VOTER_STORE_MODE, false, 0);
++				if (battery->status ==
++						POWER_SUPPLY_STATUS_NOT_CHARGING ||
++				    battery->status ==
++						POWER_SUPPLY_STATUS_DISCHARGING)
++					sec_bat_set_charging_status(battery,
++						POWER_SUPPLY_STATUS_CHARGING);
++			}
++		} else {
++			sec_vote(battery->chgen_vote, VOTER_UPS, false, 0);
++		}
++	}
++#endif
+ 	power_supply_changed(battery->psy_bat);
+ 
+ skip_monitor:
+@@ -5525,7 +5600,10 @@ static int sec_bat_get_property(struct power_supply *psy,
+ 			if (battery->store_mode && !lpcharge &&
+ 				!is_nocharge_type(battery->cable_type) &&
+ 				battery->status == POWER_SUPPLY_STATUS_DISCHARGING) {
+-				val->intval = POWER_SUPPLY_STATUS_CHARGING;
++				/* A41 UPS: на удержании (float/разряд до 60 %) не врём "Charging" */
++				val->intval = battery->ups_hold ?
++					POWER_SUPPLY_STATUS_NOT_CHARGING :
++					POWER_SUPPLY_STATUS_CHARGING;
+ 			} else
+ #endif
+ 				val->intval = battery->status;
+diff --git a/drivers/battery/common/sec_battery.h b/drivers/battery/common/sec_battery.h
+index 72a6ad857..9e37a772c 100755
+--- a/drivers/battery/common/sec_battery.h
++++ b/drivers/battery/common/sec_battery.h
+@@ -154,6 +154,27 @@ enum misc_battery_health {
+ #define SIOP_APDO_INPUT_LIMIT_CURRENT				1000
+ #define SIOP_APDO_CHARGING_LIMIT_CURRENT			2000
+ 
++/*
++ * A41 UPS: второй контур защиты АКБ (работает в ядре даже без a41-upsd).
++ * Политика зеркалируется userspace-демоном /etc/a41-upsd.conf:
++ *   - окно SOC 50..60 %: >60 % разряд системной нагрузкой (BUCK_OFF) до 60 %,
++ *     затем float (CHARGING_OFF: VBUS питает систему, АКБ не заряжается),
++ *     <=50 % — зарядка до 60 %;
++ *   - входной лимит 3000 мВт (~600 мА при 5 В) и fcc <= 500 мА;
++ *   - 0 °C: зарядка запрещена; 0..10 °C: <=300 мА;
++ *   - >=45 °C: зарядка запрещена (CHARGING_OFF, VBUS остаётся), возврат <=43 °C.
++ */
++#define A41_UPS_SOC_MAX			60
++#define A41_UPS_SOC_MIN			50
++#define A41_UPS_INPUT_POWER_MW		3000
++#define A41_UPS_CHARGE_CURRENT		500
++#define A41_UPS_TEMP_STOP		450	/* 0.1 °C */
++#define A41_UPS_TEMP_RESUME		430
++#define A41_UPS_COOL_STOP_THRESH	0	/* 0.1 °C: COLD, зарядка запрещена */
++#define A41_UPS_COOL_NORMAL_THRESH	100	/* 0.1 °C: 0..10 °C -> <=300 мА */
++#define A41_UPS_COOL_CURRENT		300
++#define A41_UPS_WARM_CURRENT		300	/* 42..45 °C, мА */
++
+ #define FOREACH_VOTER(GENERATE) \
+ 	GENERATE(VOTER_VBUS_CHANGE)	\
+ 	GENERATE(VOTER_USB_100MA)	\
+@@ -192,6 +213,7 @@ enum misc_battery_health {
+ 	GENERATE(VOTER_SRCCAP_ERR)	\
+ 	GENERATE(VOTER_BATTERY)	\
+ 	GENERATE(VOTER_FULL_CAPACITY)	\
++	GENERATE(VOTER_UPS)		\
+ 	GENERATE(VOTER_MAX)
+ 
+ #define GENERATE_ENUM(ENUM) ENUM,
+@@ -1110,6 +1132,11 @@ struct sec_battery_info {
+ 	bool factory_mode_boot_on;
+ 	bool store_mode;
+ 
++	/* A41 UPS (второй контур; см. A41_UPS_* выше) */
++	bool ups_hold;		/* SOC в окне, удержание float/разряд до A41_UPS_SOC_MAX */
++	bool ups_temp_block;	/* гистерезис запрета зарядки по температуре */
++	bool charge_disable;	/* запрос a41-upsd: зарядка запрещена, VBUS остаётся */
++
+ 	/* usb suspend */
+ 	int prev_usb_conf;
+ 
+diff --git a/drivers/battery/common/sec_battery_thermal.c b/drivers/battery/common/sec_battery_thermal.c
+index 1e565c91c..b6c1d9558 100755
+--- a/drivers/battery/common/sec_battery_thermal.c
++++ b/drivers/battery/common/sec_battery_thermal.c
+@@ -573,13 +573,16 @@ void sec_bat_set_threshold(struct sec_battery_info *battery)
+ 		battery->normal_warm_thresh = battery->pdata->wireless_normal_warm_thresh;
+ 		battery->warm_overheat_thresh = battery->pdata->wireless_warm_overheat_thresh;
+ 	} else {
+-		battery->cold_cool3_thresh = battery->pdata->wire_cold_cool3_thresh;
+-		battery->cool3_cool2_thresh = battery->pdata->wire_cool3_cool2_thresh;
+-		battery->cool2_cool1_thresh = battery->pdata->wire_cool2_cool1_thresh;
+-		battery->cool1_normal_thresh = battery->pdata->wire_cool1_normal_thresh;
++		/* A41 UPS: 0 °C стоп; 0..10 °C -> COOL3 (<=300 мА);
++		   WARM 42..45 °C -> 300 мА; >=45 °C зарядку рубит UPS-контур. */
++		battery->cold_cool3_thresh = A41_UPS_COOL_STOP_THRESH;
++		battery->cool3_cool2_thresh = A41_UPS_COOL_NORMAL_THRESH;
++		battery->cool2_cool1_thresh = A41_UPS_COOL_NORMAL_THRESH;
++		battery->cool1_normal_thresh = A41_UPS_COOL_NORMAL_THRESH;
+ 		battery->normal_warm_thresh = battery->pdata->wire_normal_warm_thresh;
+ 		battery->warm_overheat_thresh = battery->pdata->wire_warm_overheat_thresh;
+-
++		battery->pdata->wire_cool3_current = A41_UPS_COOL_CURRENT;
++		battery->pdata->wire_warm_current = A41_UPS_WARM_CURRENT;
+ 	}
+ }
+ 
+@@ -754,7 +757,9 @@ void sec_bat_thermal_check(struct sec_battery_info *battery)
+ 
+ 			battery->health = POWER_SUPPLY_HEALTH_OVERHEATLIMIT;
+ 			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_NOT_CHARGING);
+-			sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_BUCK_OFF);
++			/* A41 UPS: не BUCK_OFF — VBUS остаётся, система не на АКБ */
++			sec_vote(battery->chgen_vote, VOTER_SWELLING, true,
++				SEC_BAT_CHG_MODE_CHARGING_OFF);
+ #if defined(CONFIG_BATTERY_CISD)
+ 			battery->cisd.data[CISD_DATA_UNSAFETY_TEMPERATURE]++;
+ 			battery->cisd.data[CISD_DATA_UNSAFE_TEMPERATURE_PER_DAY]++;
+@@ -785,10 +790,9 @@ void sec_bat_thermal_check(struct sec_battery_info *battery)
+ 			battery->usb_thm_status = USB_THM_NORMAL;
+ 			battery->warm_overheat_thresh -= THERMAL_HYSTERESIS_2;
+ 			battery->normal_warm_thresh -= THERMAL_HYSTERESIS_2;
+-			if (battery->voltage_now > battery->pdata->high_temp_float)
+-				sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_BUCK_OFF);
+-			else
+-				sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_CHARGING_OFF);
++			/* A41 UPS: при перегреве только CHARGING_OFF (VBUS остаётся) */
++			sec_vote(battery->chgen_vote, VOTER_SWELLING, true,
++				SEC_BAT_CHG_MODE_CHARGING_OFF);
+ 
+ 			battery->health = POWER_SUPPLY_HEALTH_OVERHEAT;
+ 			sec_bat_set_charging_status(battery, POWER_SUPPLY_STATUS_NOT_CHARGING);
+@@ -818,11 +822,9 @@ void sec_bat_thermal_check(struct sec_battery_info *battery)
+ 			}
+ 			sec_vote(battery->topoff_vote, VOTER_SWELLING, true, battery->pdata->high_temp_topoff);
+ 			if (battery->voltage_now > battery->pdata->high_temp_float) {
+-				if (battery->wc_tx_enable &&
+-					(is_hv_wire_type(battery->cable_type) || is_pd_wire_type(battery->cable_type)))
+-					sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_CHARGING_OFF);
+-				else
+-					sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_BUCK_OFF);
++				/* A41 UPS: не BUCK_OFF — VBUS остаётся, система не на АКБ */
++				sec_vote(battery->chgen_vote, VOTER_SWELLING, true,
++					SEC_BAT_CHG_MODE_CHARGING_OFF);
+ 			} else if (battery->voltage_now > battery->pdata->swelling_high_rechg_voltage) {
+ 				sec_vote(battery->chgen_vote, VOTER_SWELLING, true, SEC_BAT_CHG_MODE_CHARGING_OFF);
+ 			} else {
+diff --git a/drivers/battery/common/sec_event_sysfs.c b/drivers/battery/common/sec_event_sysfs.c
+index a34bc2837..c62a6765f 100755
+--- a/drivers/battery/common/sec_event_sysfs.c
++++ b/drivers/battery/common/sec_event_sysfs.c
+@@ -36,6 +36,7 @@ static struct device_attribute sysfs_event_attrs[] = {
+ 	SYSFS_EVENT_ATTR(siop_event),
+ 	SYSFS_EVENT_ATTR(factory_mode),
+ 	SYSFS_EVENT_ATTR(store_mode),
++	SYSFS_EVENT_ATTR(batt_charge_disable),
+ 	SYSFS_EVENT_ATTR(call),
+ 	SYSFS_EVENT_ATTR(2g_call),
+ 	SYSFS_EVENT_ATTR(talk_gsm),
+@@ -70,6 +71,7 @@ enum {
+ 	SIOP_EVENT,
+ 	FACTORY_MODE,
+ 	STORE_MODE,
++	BATT_CHARGE_DISABLE,
+ 	BATT_EVENT_CALL,
+ 	BATT_EVENT_2G_CALL,
+ 	BATT_EVENT_TALK_GSM,
+@@ -133,6 +135,10 @@ ssize_t sysfs_event_show_attrs(struct device *dev,
+ 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+ 			battery->store_mode);
+ 		break;
++	case BATT_CHARGE_DISABLE:
++		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
++			battery->charge_disable);
++		break;
+ 	case BATT_EVENT_CALL:
+ 	case BATT_EVENT_2G_CALL:
+ 	case BATT_EVENT_TALK_GSM:
+@@ -321,6 +327,15 @@ ssize_t sysfs_event_store_attrs(
+ 			ret = count;
+ 		}
+ 		break;
++	case BATT_CHARGE_DISABLE:
++		if (sscanf(buf, "%10d\n", &x) == 1) {
++			battery->charge_disable = (x != 0);
++			__pm_stay_awake(battery->monitor_ws);
++			queue_delayed_work(battery->monitor_wqueue,
++				&battery->monitor_work, 0);
++			ret = count;
++		}
++		break;
+ 	case BATT_EVENT_CALL:
+ 	case BATT_EVENT_2G_CALL:
+ 	case BATT_EVENT_TALK_GSM:

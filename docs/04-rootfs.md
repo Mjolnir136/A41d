@@ -44,6 +44,7 @@
 | `usr/local/sbin/a41-wifi-up.sh` + `etc/systemd/system/a41-wifi.service` | power-on `wlan0`, RF-калибровка, `wpa_supplicant` при наличии профиля сети |
 | `usr/local/sbin/a41-wifi-setup.sh` | настройка Wi-Fi-профиля на устройстве после прошивки |
 | `etc/systemd/system/a41-powerkey.service` + `.../multi-user.target.wants/` | unit демона, включён в `multi-user.target` |
+| `usr/local/bin/a41-upsd` + `etc/a41-upsd.conf` + `etc/systemd/system/a41-upsd.service` (включён в `multi-user.target.wants/`) | UPS-демон батареи: температурный стоп/аварийный `poweroff` при перегреве и низком заряде на батарее (см. `docs/07-power.md`) |
 
 ## Вход в систему
 

@@ -45,7 +45,8 @@ echo "=== ключевые опции целевого конфига ==="
 for k in DEVTMPFS DEVTMPFS_MOUNT VT FRAMEBUFFER_CONSOLE CIFS NFS_FS NFSD \
          SQUASHFS USER_NS IPC_NS CGROUP_DEVICE CGROUP_PIDS BLK_CGROUP \
          CGROUP_NET_PRIO NF_TABLES MACVLAN IPVLAN VXLAN \
-         USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_CONFIGFS_RNDIS SECCOMP_FILTER POSIX_MQUEUE; do
+         USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_CONFIGFS_RNDIS SECCOMP_FILTER POSIX_MQUEUE \
+         BATTERY_SAMSUNG STORE_MODE; do
     if   grep -q "^CONFIG_${k}=y" .config; then printf '  %-22s = y\n' "$k"
     elif grep -q "^CONFIG_${k}=m" .config; then printf '  %-22s = m\n' "$k"
     else printf '  %-22s = НЕТ\n' "$k"; fi

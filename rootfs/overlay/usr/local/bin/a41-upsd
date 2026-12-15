@@ -1,0 +1,352 @@
+#!/usr/bin/perl
+# a41-upsd — userspace-контур UPS для Samsung Galaxy A41 (SM-A415F, MT6768).
+#
+# Задача: батарея как маленький UPS — питание системы от USB/зарядки без
+# «добивки» до 100 %, щадящий заряд, контроль температуры и автоматическое
+# мягкое выключение (systemctl poweroff) при перегреве или разряде на батарее.
+#
+# Два контура:
+#   1) ядро (sec_battery): store mode CONFIG_STORE_MODE=y + A41_UPS_* в
+#      sec_battery.h — окно SOC 50..60 %, float (CHARGING_OFF: VBUS питает
+#      систему, АКБ стоит), >60 % разряд до 60 % (BUCK_OFF), <=50 % зарядка,
+#      входной лимит 3000 мВт, fcc <=500 мА, стоп зарядки при 0 °C и >=45 °C,
+#      0..10 °C <=300 мА;
+#   2) этот демон: читает sysfs, дублирует температурный стоп через
+#      batt_charge_disable, пишет состояние/логи и делает systemctl poweroff
+#      при перегреве (TEMP_POWEROFF) или низком заряде на батарее
+#      (SHUTDOWN_SOC).
+#
+# Логика гистерезиса:
+#   * TEMP_STOP/TEMP_RESUME: перегрев -> зарядка запрещена (VBUS остаётся),
+#     возврат при <= TEMP_RESUME;
+#   * TEMP_COLD_STOP/TEMP_COLD_RESUME: холод -> зарядка запрещена;
+#   * SOC_MAX/SOC_MIN: только для состояния (окно реализует ядро);
+#   * на батарее (нет внешнего питания) и capacity <= SHUTDOWN_SOC -> poweroff.
+#
+#   a41-upsd                            # боевой режим (systemd)
+#   a41-upsd --once --dry-run           # один опрос, ничего не менять
+#   a41-upsd --sysfs /tmp/fake --once   # проверка на подставном sysfs
+#   a41-upsd --verbose
+#
+# Код возврата: 0 — нормально; 1 — ошибка аргументов/нет sysfs.
+use strict;
+use warnings;
+use POSIX qw(strftime);
+
+$| = 1;
+
+my %cfg = (
+    SOC_MAX          => 60,
+    SOC_MIN          => 50,
+    POLL_SEC         => 5,
+    TEMP_STOP        => 450,
+    TEMP_RESUME      => 430,
+    TEMP_COLD_STOP   => 0,
+    TEMP_COLD_RESUME => 20,
+    TEMP_POWEROFF    => 550,
+    SHUTDOWN_SOC     => 5,
+    LOG_INTERVAL     => 300,
+    STATE_FILE       => '/run/a41-upsd.state',
+);
+
+my $config_file = '/etc/a41-upsd.conf';
+my $sysfs       = '/sys/class/power_supply/battery';
+my $once        = 0;
+my $dry         = 0;
+my $verbose     = 0;
+
+sub usage {
+    print <<'EOF';
+a41-upsd — UPS-демон батареи A41
+
+Использование: a41-upsd [--config FILE] [--sysfs DIR] [--once] [--dry-run] [--verbose]
+
+  --config FILE   конфиг (по умолчанию /etc/a41-upsd.conf)
+  --sysfs DIR     каталог battery в sysfs (по умолчанию
+                  /sys/class/power_supply/battery)
+  --once          один цикл опроса и выход
+  --dry-run       ничего не писать в sysfs и не выключать систему
+  --verbose       подробнее в лог
+EOF
+}
+
+while (my $a = shift @ARGV) {
+    if    ($a eq '--config') { $config_file = shift @ARGV; }
+    elsif ($a eq '--sysfs')  { $sysfs = shift @ARGV; }
+    elsif ($a eq '--once')   { $once = 1; }
+    elsif ($a eq '--dry-run') { $dry = 1; $verbose = 1; }
+    elsif ($a eq '--verbose') { $verbose = 1; }
+    elsif ($a eq '--help' || $a eq '-h') { usage(); exit 0; }
+    else { die "неизвестный аргумент: $a (есть --help)\n"; }
+}
+
+$sysfs =~ s{/+$}{};
+die "нет каталога sysfs: $sysfs\n" unless -d $sysfs;
+
+sub logmsg {
+    printf("%s a41-upsd: %s\n", strftime('%Y-%m-%d %H:%M:%S', localtime), join(' ', @_));
+}
+
+sub load_config {
+    my ($file) = @_;
+    open(my $fh, '<', $file) or return 0;
+    while (my $line = <$fh>) {
+        $line =~ s/#.*//;
+        $line =~ s/^\s+|\s+$//g;
+        next if $line eq '';
+        my ($k, $v) = split /\s*=\s*/, $line, 2;
+        next unless defined $v;
+        $v =~ s/^["']|["']$//g;
+        if (!exists $cfg{$k}) {
+            logmsg("конфиг $file: неизвестный ключ $k — игнорирую");
+            next;
+        }
+        if ($k eq 'STATE_FILE') {
+            $cfg{$k} = $v;
+        } elsif ($v =~ /^-?\d+$/) {
+            $cfg{$k} = 0 + $v;
+        } else {
+            logmsg("конфиг $file: $k=$v не число — игнорирую");
+        }
+    }
+    close $fh;
+    return 1;
+}
+
+my $have_config = load_config($config_file);
+logmsg("старт (конфиг: " . ($have_config ? $config_file : 'нет, значения по умолчанию') .
+       ", sysfs: $sysfs" . ($dry ? ', dry-run' : '') . ')');
+
+sub read_sys {
+    my ($name) = @_;
+    open(my $fh, '<', "$sysfs/$name") or return undef;
+    my $v = <$fh>;
+    close $fh;
+    return undef unless defined $v;
+    $v =~ s/\s+$//;
+    return $v;
+}
+
+sub read_num {
+    my ($name) = @_;
+    my $v = read_sys($name);
+    return undef unless defined $v && $v =~ /^-?\d+$/;
+    return 0 + $v;
+}
+
+sub write_sys {
+    my ($name, $val) = @_;
+    return 1 if $dry;
+    my $path = "$sysfs/$name";
+    open(my $fh, '>', $path) or do {
+        logmsg("не открыть $path на запись: $!");
+        return 0;
+    };
+    print $fh "$val\n";
+    close $fh or do {
+        logmsg("не записать $path: $!");
+        return 0;
+    };
+    return 1;
+}
+
+sub fmt_temp {
+    my ($t) = @_;
+    return 'n/a' unless defined $t;
+    return sprintf('%.1fC', $t / 10.0);
+}
+
+sub do_poweroff {
+    my ($why) = @_;
+    if ($dry) {
+        logmsg("POWEROFF (dry-run): $why");
+        return 1;
+    }
+    logmsg("POWEROFF: $why");
+    my @cmd = -x '/usr/bin/systemctl' ? ('/usr/bin/systemctl', 'poweroff')
+            : -x '/sbin/poweroff'     ? ('/sbin/poweroff')
+            : ('poweroff');
+    logmsg('выполняю: ' . join(' ', @cmd));
+    my $rc = system(@cmd);
+    if ($rc == -1) {
+        logmsg("ошибка запуска poweroff: $!");
+    } else {
+        logmsg('poweroff: код ' . ($rc >> 8));
+    }
+    return 1;
+}
+my $hot = 0;
+my $cold = 0;
+my $hold = 0;
+my $temp_fail = 0;
+my $poweroff_issued = 0;
+my $last_sig = '';
+my $last_log = 0;
+my $warned_charge_disable = 0;
+
+sub cable_present {
+    my ($online, $ac_online, $status) = @_;
+
+    if (defined $online) {
+        # battery/online = cable_type: 0 UNKNOWN, 1 NONE, 19 PDIC, ...
+        return ($online != 0 && $online != 1) ? 1 : 0;
+    }
+    if (defined $ac_online) {
+        return $ac_online ? 1 : 0;
+    }
+    return (defined $status && $status eq 'Discharging') ? 0 : 1;
+}
+
+sub write_state {
+    my ($h) = @_;
+    return unless !$dry && $cfg{STATE_FILE};
+    open(my $fh, '>', $cfg{STATE_FILE}) or return;
+    for my $k (qw(CAPACITY TEMP STATUS HEALTH CABLE CURRENT_NOW VOLTAGE_NOW
+                  UPS_HOLD UPS_HOT UPS_COLD CHARGE_DISABLE ACTION)) {
+        print $fh "$k=" . (defined $h->{$k} ? $h->{$k} : '') . "\n";
+    }
+    close $fh;
+}
+
+sub poll_once {
+    my $cap    = read_num('capacity');
+    my $temp   = read_num('temp');
+    my $status = read_sys('status');
+    my $health = read_sys('health');
+    my $vnow   = read_num('voltage_now');
+    my $inow   = read_num('current_now');
+    my $online = read_num('online');
+    my $ac_on  = read_num('../ac/online');
+    my $st     = defined $status ? $status : '?';
+    my $cable  = cable_present($online, $ac_on, $status);
+    my @action;
+
+    # --- температура: гистерезис, аварийный poweroff ---
+    if (defined $temp) {
+        $temp_fail = 0;
+        if ($temp >= $cfg{TEMP_STOP}) {
+            $hot = 1;
+        } elsif ($temp <= $cfg{TEMP_RESUME}) {
+            $hot = 0;
+        }
+        if ($temp <= $cfg{TEMP_COLD_STOP}) {
+            $cold = 1;
+        } elsif ($temp >= $cfg{TEMP_COLD_RESUME}) {
+            $cold = 0;
+        }
+        if ($temp >= $cfg{TEMP_POWEROFF} && !$poweroff_issued) {
+            $poweroff_issued = 1;
+            do_poweroff(sprintf('перегрев АКБ: %s >= %s',
+                fmt_temp($temp), fmt_temp($cfg{TEMP_POWEROFF})));
+            push @action, 'poweroff';
+        }
+    } else {
+        $temp_fail++;
+        if ($temp_fail >= 3 && !$hot) {
+            $hot = 1;
+            logmsg("не читается $sysfs/temp ($temp_fail циклов подряд) — аварийный запрет зарядки");
+        }
+    }
+
+    # --- SOC-окно: только состояние/логи (окно реализует ядро) ---
+    if (defined $cap) {
+        if ($cap >= $cfg{SOC_MAX}) { $hold = 1; }
+        elsif ($cap <= $cfg{SOC_MIN}) { $hold = 0; }
+    }
+
+    my $disable = ($hot || $cold) ? 1 : 0;
+
+    # --- дублируем запрет зарядки в ядро (VBUS при этом остаётся) ---
+    my $cd_file = "$sysfs/batt_charge_disable";
+    my $cd_val;
+    if (-e $cd_file) {
+        $cd_val = read_num('batt_charge_disable');
+        if ($dry) {
+            if (!defined $cd_val || $cd_val != $disable) {
+                logmsg("dry-run: batt_charge_disable " .
+                       (defined $cd_val ? $cd_val : '?') . " -> $disable");
+                $cd_val = $disable;
+            }
+        } elsif (!defined $cd_val || $cd_val != $disable) {
+            if (write_sys('batt_charge_disable', $disable)) {
+                logmsg("batt_charge_disable -> $disable");
+                $cd_val = $disable;
+            }
+        }
+    } elsif (!$warned_charge_disable) {
+        $warned_charge_disable = 1;
+        logmsg("нет $cd_file — ядро без патча A41 UPS, работаю только как наблюдатель");
+    }
+
+    # store_mode должен быть включён (CONFIG_STORE_MODE=y ставит его в probe)
+    my $sm = read_num('store_mode');
+    if (defined $sm && $sm == 0) {
+        if ($dry) {
+            logmsg('dry-run: store_mode=0 -> 1');
+        } elsif (write_sys('store_mode', 1)) {
+            logmsg('store_mode -> 1');
+        }
+    }
+
+    # --- разряд на батарее: мягкое выключение ---
+    if (defined $cap && !$cable && $cap <= $cfg{SHUTDOWN_SOC} && !$poweroff_issued) {
+        $poweroff_issued = 1;
+        do_poweroff("низкий заряд на батарее: ${cap}% <= $cfg{SHUTDOWN_SOC}%");
+        push @action, 'poweroff';
+    }
+
+    my $sig = join(' ',
+        'cap=' . (defined $cap ? $cap : '?'),
+        'temp=' . fmt_temp($temp),
+        'cable=' . $cable,
+        'st=' . $st,
+        'health=' . (defined $health ? $health : '?'),
+        "hold=$hold",
+        "hot=$hot",
+        "cold=$cold",
+        "disable=$disable",
+        'cd=' . (-e $cd_file ? (defined $cd_val ? $cd_val : '?') : 'n/a'),
+    );
+
+    if ($sig ne $last_sig) {
+        logmsg($sig);
+        $last_sig = $sig;
+        $last_log = time;
+    } elsif ($cfg{LOG_INTERVAL} > 0 && (time - $last_log) >= $cfg{LOG_INTERVAL}) {
+        logmsg("status $sig");
+        $last_log = time;
+    } elsif ($verbose) {
+        logmsg("verbose $sig");
+    }
+
+    write_state({
+        CAPACITY       => $cap,
+        TEMP           => $temp,
+        STATUS         => $st,
+        HEALTH         => $health,
+        CABLE          => $cable,
+        CURRENT_NOW    => $inow,
+        VOLTAGE_NOW    => $vnow,
+        UPS_HOLD       => $hold,
+        UPS_HOT        => $hot,
+        UPS_COLD       => $cold,
+        CHARGE_DISABLE => $disable,
+        ACTION         => (@action ? join(',', @action) : 'none'),
+    });
+
+    return $disable;
+}
+
+$SIG{TERM} = sub { logmsg('получен SIGTERM, завершаюсь'); exit 0; };
+$SIG{INT}  = sub { logmsg('получен SIGINT, завершаюсь'); exit 0; };
+
+if ($once) {
+    poll_once();
+    exit 0;
+}
+
+my $poll = $cfg{POLL_SEC} > 0 ? $cfg{POLL_SEC} : 5;
+while (1) {
+    poll_once();
+    sleep($poll);
+}

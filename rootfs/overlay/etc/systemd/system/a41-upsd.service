@@ -1,0 +1,15 @@
+[Unit]
+Description=A41 UPS battery guard (float 50-60%, temperature ladder, shutdown)
+After=local-fs.target
+# Как и a41-powerkey: не оставаться процессом, которого добивает shutdown.
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/perl /usr/local/bin/a41-upsd --config /etc/a41-upsd.conf
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

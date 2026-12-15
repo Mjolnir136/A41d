@@ -101,7 +101,7 @@ set -e
 ln -sf /usr/share/zoneinfo/Europe/Moscow /etc/localtime
 echo a41 > /etc/hostname
 grep -q '127.0.1.1 a41' /etc/hosts || echo '127.0.1.1 a41' >> /etc/hosts
-systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@ttyGS0.service a41-wifi.service a41-wmt-launcher.service
+systemctl enable ssh chrony systemd-networkd a41-firstboot.service serial-getty@ttyGS0.service a41-wifi.service a41-wmt-launcher.service a41-upsd.service
 systemctl set-default multi-user.target
 # wpa_supplicant.service из пакета — Type=dbus; dbus в минимальном образе нет,
 # поэтому сервис падает. Wi-Fi поднимает a41-wifi.service напрямую
@@ -128,12 +128,14 @@ for u in /etc/systemd/system/multi-user.target.wants/ssh.service \
          /etc/systemd/system/multi-user.target.wants/a41-firstboot.service \
          /etc/systemd/system/multi-user.target.wants/a41-wifi.service \
          /etc/systemd/system/multi-user.target.wants/a41-wmt-launcher.service \
+         /etc/systemd/system/multi-user.target.wants/a41-upsd.service \
          /etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service ; do
     if [ -L "$u" ] ; then echo "  ok: $u" ; else echo "  НЕ ВКЛЮЧЁН: $u" ; rc=1 ; fi
 done
-for f in /usr/local/sbin/a41-firstboot.sh /usr/local/sbin/a41-wifi-up.sh /usr/local/sbin/a41-wifi-setup.sh ; do
+for f in /usr/local/sbin/a41-firstboot.sh /usr/local/sbin/a41-wifi-up.sh /usr/local/sbin/a41-wifi-setup.sh /usr/local/bin/a41-upsd ; do
     if [ -x "$f" ] ; then echo "  ok: $f (+x)" ; else echo "  НЕ ИСПОЛНЯЕМ: $f" ; rc=1 ; fi
 done
+[ -e /etc/a41-upsd.conf ] && echo "  ok: /etc/a41-upsd.conf" || { echo "  НЕТ /etc/a41-upsd.conf"; rc=1; }
 echo "  default target: $(readlink -f /etc/systemd/system/default.target)"
 [ -e /etc/resolv.conf ] && echo "  ok: /etc/resolv.conf"
 [ -e /etc/systemd/network/20-lan.network ] && echo "  ok: /etc/systemd/network/20-lan.network"

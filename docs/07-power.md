@@ -360,3 +360,122 @@ mt6358_misc: mt_power_off: start, clear RG_PWRHOLD (PPCCTL0=0xa08)
   поэтому итог проверки фиксируйте сразу (`cat /tmp/pwr.log` до poweroff).
 * Проверка после перезагрузки: `systemctl is-enabled a41-powerkey` → `enabled`,
   `journalctl -u a41-powerkey -b -1` → строка `выполняю: /usr/bin/systemctl poweroff`.
+
+## UPS-режим: щадящая зарядка и температурная защита (2026-12-15)
+
+Цель: использовать батарею A41 как маленький UPS — система питается от
+USB/зарядки, батарея не «добивается» до 100 % постоянным trickle-током,
+заряд щадящий, перегрев/холод блокируют заряд, а при аварии система мягко
+выключается (`systemctl poweroff`).
+
+Реализованы **два контура**, дублирующие друг друга:
+
+### Контур 2 — ядро (`sec_battery`, работает и без демона)
+
+* `configs/a41-fragment.config`: `CONFIG_STORE_MODE=y` — при probe
+  `sec_battery` включает `battery->store_mode = true`.
+* Константы `A41_UPS_*` в `kernel-src/drivers/battery/common/sec_battery.h`:
+
+| Параметр | Значение | Смысл |
+|---|---|---|
+| `A41_UPS_SOC_MAX` / `A41_UPS_SOC_MIN` | 60 / 50 % | окно SOC с гистерезисом |
+| `A41_UPS_INPUT_POWER_MW` | 3000 мВт | лимит входа (~600 мА при 5 В) |
+| `A41_UPS_CHARGE_CURRENT` | 500 мА | предел тока заряда (fcc) |
+| `A41_UPS_TEMP_STOP` / `A41_UPS_TEMP_RESUME` | 45.0 / 43.0 °C | стоп зарядки / возврат |
+| `A41_UPS_COOL_STOP_THRESH` | 0.0 °C | ниже/равно — зарядка запрещена |
+| `A41_UPS_COOL_NORMAL_THRESH` | 10.0 °C | 0..10 °C — зона COOL3 |
+| `A41_UPS_COOL_CURRENT` | 300 мА | ток в 0..10 °C |
+| `A41_UPS_WARM_CURRENT` | 300 мА | ток в 42..45 °C |
+
+* `sec_battery.c`:
+  * `> 60 %` — `BUCK_OFF`: разряд системной нагрузкой до 60 % (телефон
+    временно питается от АКБ; удобно, чтобы быстро уйти с 100 % на хранение);
+  * на 60 % и ниже (до 50 %) — `CHARGING_OFF` (**float**: VBUS питает
+    систему, АКБ не заряжается; в sysfs `status` = `Not charging`);
+  * `<= 50 %` — `CHARGING` до 60 % с лимитами входа/fcc;
+  * при `temperature >= 45.0 °C` (или `<= 0 °C`, или запросе демона
+    `batt_charge_disable=1`) — `CHARGING_OFF` через голос `VOTER_UPS`:
+    **VBUS остаётся**, система не переводится на АКБ; возврат при `<= 43.0 °C`;
+  * в `set_charging_status` больше не показываем «Charging» на удержании.
+* `sec_battery_thermal.c`: пороги `wire_*` перекрыты лестницей A41
+  (0 °C стоп, 0..10 °C 300 мА, 42..45 °C 300 мА); все `BUCK_OFF` в обработке
+  перегрева заменены на `CHARGING_OFF`, чтобы VBUS не пропадал.
+* `sec_event_sysfs.c`: новый rw-атрибут
+  `/sys/class/power_supply/battery/batt_charge_disable` (`1` — запретить
+  зарядку, оставив VBUS; `0` — разрешить).
+
+DTB при этом **не менялся**: в `boot.dtb` (из `boot.img`) узла `battery` нет,
+реальная батарея приходит из стокового `dtbo` (в дереве: `store_mode` 70/60,
+`temp_check_type=SEC_BATTERY_TEMP_CHECK_ADC`, `thermal_source=ADC`,
+`wire_normal_warm_thresh=420`, `wire_warm_overheat_thresh=500`). Поэтому
+параметры UPS заданы константами ядра, а не правкой DTB.
+
+### Контур 1 — userspace `a41-upsd`
+
+* `rootfs/overlay/usr/local/bin/a41-upsd` — Perl-демон (perl уже в образе);
+* `rootfs/overlay/etc/a41-upsd.conf` — конфиг;
+* `rootfs/overlay/etc/systemd/system/a41-upsd.service` + symlink в
+  `multi-user.target.wants/`.
+
+Демон опрашивает `capacity`, `temp`, `online`, `status`, `health`, пишет
+`/run/a41-upsd.state`, логирует изменения в journal и:
+
+* дублирует температурный стоп/холод в `batt_charge_disable` с гистерезисом
+  (`TEMP_STOP=450` / `TEMP_RESUME=430`, `TEMP_COLD_STOP=0` /
+  `TEMP_COLD_RESUME=20`, единицы 0.1 °C);
+* при недоступности `temp` 3 цикла подряд включает аварийный запрет зарядки;
+* если `store_mode=0` — пишет `1` (страховка, что ядро в store mode);
+* при `temp >= TEMP_POWEROFF` (550 = 55.0 °C) — `systemctl poweroff`;
+* при работе от батареи (`online` = 0/1 и `ac/online` = 0) и
+  `capacity <= SHUTDOWN_SOC` (5 %) — `systemctl poweroff`;
+* SOC-окно 50..60 % только отражает в состоянии/логах (окно держит ядро).
+
+Проверка на устройстве:
+
+```sh
+systemctl status a41-upsd
+cat /run/a41-upsd.state
+journalctl -u a41-upsd -b
+cat /sys/class/power_supply/battery/{store_mode,status,capacity,temp,batt_charge_disable}
+perl /usr/local/bin/a41-upsd --once --dry-run
+```
+
+Проверка логики без реального перегрева (подставной sysfs):
+
+```sh
+perl /usr/local/bin/a41-upsd --sysfs /tmp/fake-battery --once --dry-run
+```
+
+Ожидаемое поведение после прошивки (батарея сейчас ~100 %): при включении
+store mode ядро сначала разряжает АКБ системной нагрузкой до 60 %
+(`BUCK_OFF`, в логе ядра `ups_hold=1`, `chg_mode=BUCK_OFF`), затем держит
+float `CHARGING_OFF` и не заряжает, пока SOC не упадёт до 50 %; после этого
+заряжает до 60 % током <=500 мА. Если зарядка запрещена по температуре,
+`status=Not charging`, `batt_charge_disable=1`, но система остаётся на VBUS.
+
+### Проверено на устройстве (2026-12-15, ядро `4.14.186 #63`)
+
+* В образе `out/rootfs.img` демон/конфиг/юнит совпадают с оверлеем (md5),
+  `a41-upsd.service` включён в `multi-user.target`, после загрузки
+  `active (running)`, `/run/a41-upsd.state` обновляется.
+* После загрузки `store_mode=1`, `status=Not charging`, `capacity=99`,
+  `ups_hold=1`; в логе ядра `sec_bat_set_charge set Buck-Off mode`,
+  `s2mu106_fg_periodic_read_power`: `ichgin(11mA)` — система питается от АКБ
+  и разряжает её к 60 % (при 99 % это ~100–300 мА, часы; так и задумано).
+* Голоса при charging: `ICC: VOTER_CABLE 3000 -> VOTER_STORE_MODE 600`,
+  `FCC: VOTER_CABLE 2400 -> VOTER_UPS 500`,
+  `set_charging_current: power(3000), input(600), charge(500)`;
+  `CHGEN: VOTER_STORE_MODE v=0 (Buck-Off)`.
+* `echo 1 > batt_charge_disable` (демон остановлен): в логе только
+  `set Charging-Off mode` + `s2mu106_enable_charger_switch: turn off charger`,
+  без импульса `Charging-On`; `CHGEN: VOTER_UPS v=1`;
+  `s2mu106_fg_periodic_read_power`: `ichgin(368mA)` — система на VBUS, АКБ
+  не заряжается. `echo 0` возвращает `Buck-Off mode` (тоже без импульса).
+* Логика демона проверена на подставном sysfs: перегрев 46.0 °C → запрет,
+  44.0 °C удерживает запрет, 43.0 °C снимает; холод 0.0/1.0 °C — запрет,
+  2.0 °C снимает; пропадание `temp` на 3 цикла — аварийный запрет;
+  `--dry-run` при 56.0 °C и при 4 % на батарее выдаёт `POWEROFF (dry-run)`.
+* Температурный путь ядра использует ту же ветку `ups_block`, что и
+  `batt_charge_disable` (проверено выше); искусственно поднять температуру
+  на устройстве нечем — `CONFIG_ENG_BATTERY_CONCEPT` в образе выключен.
+

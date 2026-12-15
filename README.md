@@ -33,8 +33,10 @@ initramfs и rootfs на разделе `userdata` (~50 ГБ).
   (DHCP + метрика 100 для USB-Ethernet), `25-usb0.network` (статический
   `172.16.42.2/24` для `rndis0`), `25-wlan0.network` (DHCP), первым стартом
   (`resize2fs`, пароль root, host-ключи SSH), Wi-Fi-сервисами
-  (`a41-wmt-launcher.pl`, `a41-wifi-setup.sh`) и кнопкой Power
-  (`a41-powerkey.pl`: удержание 2 с → `poweroff`).
+  (`a41-wmt-launcher.pl`, `a41-wifi-setup.sh`), кнопкой Power
+  (`a41-powerkey.pl`: удержание 2 с → `poweroff`) и UPS-демоном батареи
+  (`a41-upsd`: окно 50–60 % с float без trickle, лимиты тока, температурный
+  стоп и `poweroff` при перегреве/низком заряде; см. `docs/07-power.md`).
 - **USB-хост и Ethernet.** При подключении USB-C-хаба порт автоматически уходит
   в `host/source`; проверено с Lemorele TC46 + Realtek RTL8153 (`0bda:8153`,
   `r8152`): DHCP, интернет, SSH одновременно по Ethernet и Wi-Fi (Wi-Fi —
@@ -50,7 +52,10 @@ initramfs и rootfs на разделе `userdata` (~50 ГБ).
 Загрузка Debian 12, systemd, SSH по USB-RNDIS, Wi-Fi (WMT/CONSYS, RF-калибровка,
 DHCP), USB-хост с Ethernet, зарядка через PD-порт USB-хаба, возврат к ПК
 (RNDIS), кнопка Power, экранный лог, корень ~50 ГБ после `resize2fs`,
-Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgroup).
+Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgroup),
+UPS-режим батареи (окно 50–60 %, float `CHARGING_OFF`, лимиты входа/fcc,
+температурный стоп).
+
 
 ### Ограничения
 
@@ -77,8 +82,10 @@ Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgr
 - `systemctl reload systemd-networkd` не работает (нет системного D-Bus) —
   используйте `systemctl restart systemd-networkd`.
 - Выключение с подключённым USB-кабелем может привести к повторному старту
-  из-за VBUS/загрузчика; 24/7-зарядка и питание не финализированы
-  (`docs/07-power.md`).
+  из-за VBUS/загрузчика. UPS-режим батареи (окно 50–60 %, лимиты тока,
+  температурный стоп) реализован в ядре (`CONFIG_STORE_MODE=y`, `A41_UPS_*`
+  в `sec_battery`) и демоне `a41-upsd`; параметры и проверка — в
+  `docs/07-power.md`.
 - Пароль root по умолчанию — `a41`; обязательно смените его (`passwd`) и
   отключите `PasswordAuthentication` после настройки SSH-ключей.
 
@@ -102,6 +109,7 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 
 # 4. Ядро
 ./scripts/apply-a31-fixes.sh
+./scripts/apply-a41-ups-kernel.sh
 ./scripts/kernel-config.sh
 ./scripts/kernel-build.sh
 
@@ -189,8 +197,10 @@ initramfs, and a rootfs on the `userdata` partition (~50 GB).
   (DHCP + metric 100 for USB-Ethernet), `25-usb0.network` (static `172.16.42.2/24`
   for `rndis0`), `25-wlan0.network` (DHCP), first-boot setup (`resize2fs`, root
   password, SSH host keys), Wi-Fi services (`a41-wmt-launcher.pl`,
-  `a41-wifi-setup.sh`) and a Power-button daemon (`a41-powerkey.pl`: hold 2 s →
-  `poweroff`).
+  `a41-wifi-setup.sh`), a Power-button daemon (`a41-powerkey.pl`: hold 2 s →
+  `poweroff`), and a battery UPS daemon (`a41-upsd`: 50–60 % float window,
+  current limits, temperature cutoff, and `poweroff` on overheat/low battery;
+  see `docs/07-power.md`).
 - **USB host and Ethernet.** When a USB-C hub is attached, the port automatically
   switches to `host/source`; verified with a Lemorele TC46 hub + Realtek RTL8153
   (`0bda:8153`, `r8152`): DHCP, internet, and SSH over both Ethernet and Wi-Fi
@@ -208,7 +218,9 @@ Debian 12 boot, systemd, SSH over USB RNDIS, Wi-Fi (WMT/CONSYS, RF calibration,
 DHCP), USB host with Ethernet, charging via the hub's PD port, return to PC
 (RNDIS), Power button, screen log, ~50 GB root filesystem after `resize2fs`,
 and Docker (`hello-world`, `alpine` with bridge networking, limits and
-device-cgroup).
+device-cgroup), and battery UPS mode (50–60 % window, `CHARGING_OFF` float,
+input/fcc limits, temperature cutoff).
+
 
 ### Limitations
 
@@ -235,8 +247,9 @@ device-cgroup).
 - `systemctl reload systemd-networkd` does not work (no system D-Bus); use
   `systemctl restart systemd-networkd`.
 - Powering off with a USB cable attached may reboot because of VBUS/bootloader
-  behavior; 24/7 charging and power management are not finalized
-  (`docs/07-power.md`).
+  behavior. Battery UPS mode (50–60 % window, current limits, temperature
+  cutoff) is implemented in the kernel (`CONFIG_STORE_MODE=y`, `A41_UPS_*` in
+  `sec_battery`) and the `a41-upsd` daemon; see `docs/07-power.md`.
 - The default root password is `a41`; change it immediately (`passwd`) and
   disable `PasswordAuthentication` after setting up SSH keys.
 
@@ -260,6 +273,7 @@ mkdir -p stock && cp /path/to/AP_*.tar.md5 stock/
 
 # 4. Kernel
 ./scripts/apply-a31-fixes.sh
+./scripts/apply-a41-ups-kernel.sh
 ./scripts/kernel-config.sh
 ./scripts/kernel-build.sh
 
