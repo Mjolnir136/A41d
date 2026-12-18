@@ -86,11 +86,27 @@ Docker в публичный образ не входит (см. `docs/10-docker
 
 ```bash
 # на устройстве
-read _ _ _ _ _ _ _ s0 _ < /sys/block/mmcblk0/stat
+s0=$(awk '{print $7}' /sys/block/mmcblk0/stat)
 sleep 3600
-read _ _ _ _ _ _ _ s1 _ < /sys/block/mmcblk0/stat
+s1=$(awk '{print $7}' /sys/block/mmcblk0/stat)
 echo "$(( (s1 - s0) * 512 / 1024 )) KiB записано за час"
 ```
+
+Важно: ядро 4.14 учитывает в `sectors written` и **discard** от `fstrim`
+(`blk_account_io_completion()` добавляет sectors[rw] и отдельный
+`discard_sectors`, которого в 11-полевом `/sys/block/mmcblk0/stat` не видно).
+Поэтому после еженедельного `fstrim` счётчик может скачком вырасти на объём
+свободного места (десятки ГиБ) — это не запись данных; для оценки реальной
+нагрузки меряйте дельту в простое после `fstrim`.
+
+Остаточный ресурс eMMC контроллер отдаёт в sysfs:
+
+```bash
+cat /sys/block/mmcblk0/device/life_time     # 0xNN 0xNN: 0x01=0–10 %, … 0x07=60–70 %, 0x0b=превышен
+cat /sys/block/mmcblk0/device/pre_eol_info  # 0x01 normal, 0x02 warning (~80 %), 0x03 urgent (~90 %)
+```
+
+Пример диагностики конкретного устройства — `docs/12-health.md`.
 
 Быстрая проверка конфигурации:
 

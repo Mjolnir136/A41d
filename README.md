@@ -61,6 +61,11 @@ Docker (`hello-world`, `alpine` с bridge-сетью, лимиты и device-cgr
 UPS-режим батареи (окно 50–60 %, float `CHARGING_OFF`, лимиты входа/fcc,
 температурный стоп), настройки ресурса eMMC (volatile-журнал, tmpfs для
 `/tmp` и `/var/tmp`, `lazytime,commit=60`, маски фоновых таймеров).
+Длительная работа (2026-12-18, uptime 2 дня 11 ч): RAM ~3,1 ГиБ available без
+swap/ошибок; eMMC `life_time=0x07 0x07` (исторический износ 60–70 %),
+`pre_eol_info=0x01`, запись в простое 0 КиБ/60 с; батарея 60 % `Not charging`
+(float), `health=Good`, 27.6 °C; FlareSolverr 3.5.2 и TorrentAssistant
+работают — подробности в `docs/12-health.md`.
 
 
 ### Ограничения
@@ -171,7 +176,7 @@ heimdall print-pit --no-reboot > out/logs/pit.txt
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
 `docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`,
-`docs/11-storage.md`
+`docs/11-storage.md`, `docs/12-health.md`
 (на русском).
 
 ## English
@@ -235,7 +240,11 @@ and Docker (`hello-world`, `alpine` with bridge networking, limits and
 device-cgroup), battery UPS mode (50–60 % window, `CHARGING_OFF` float,
 input/fcc limits, temperature cutoff), and eMMC longevity settings (volatile
 journal, tmpfs `/tmp` and `/var/tmp`, `lazytime,commit=60`, masked background
-timers).
+timers). Long-run check (2026-12-18, uptime 2 d 11 h): RAM ~3.1 GiB available
+with no swap/errors; eMMC `life_time=0x07 0x07` (historical 60–70 % wear),
+`pre_eol_info=0x01`, idle writes 0 KiB/60 s; battery 60 % `Not charging`
+(float), `health=Good`, 27.6 °C; FlareSolverr 3.5.2 and TorrentAssistant
+running — see `docs/12-health.md`.
 
 
 ### Limitations
@@ -345,4 +354,4 @@ described in `docs/09-release.md` (Russian).
 `docs/00-plan.md`, `docs/01-gate0.md`, `docs/02-kernel.md`, `docs/03-initramfs.md`,
 `docs/04-rootfs.md`, `docs/05-flash.md`, `docs/06-wifi.md`, `docs/07-power.md`,
 `docs/08-usb-host-net.md`, `docs/09-release.md`, `docs/10-docker.md`,
-`docs/11-storage.md` (in Russian).
+`docs/11-storage.md`, `docs/12-health.md` (in Russian).
